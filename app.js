@@ -2,11 +2,18 @@
 
 const express = require("express");
 const path = require("path");
+const signupRoutes = require("./routes/signup");
+const { initializeDatabase } = require("./config/database");
 
 const app = express();
 const publicDirectory = path.join(__dirname, "public");
 
-// Both routes render the same signup screen. Express static middleware below
+app.use(express.json({ limit: "10kb" }));
+
+// API routes are mounted before static files so /api/signup is handled by Express.
+app.use("/api", signupRoutes);
+
+// Both page routes render the same signup screen. Static middleware below
 // handles direct asset requests such as /css/signup.css and /js/signup.js.
 app.get(["/", "/signup"], (request, response) => {
   response.sendFile(path.join(publicDirectory, "signup.html"));
@@ -14,7 +21,23 @@ app.get(["/", "/signup"], (request, response) => {
 
 app.use(express.static(publicDirectory));
 
-function startServer(port = process.env.PORT || 3000) {
+app.use((request, response) => {
+  response.status(404).json({ message: "Route not found" });
+});
+
+app.use((error, request, response, next) => {
+  if (error.type === "entity.parse.failed") {
+    return response.status(400).json({ message: "Invalid JSON body." });
+  }
+
+  // Log only the error type: request bodies may contain sensitive data.
+  console.error("Unhandled request error:", error.name);
+  return response.status(500).json({ message: "Something went wrong." });
+});
+
+async function startServer(port = process.env.PORT || 3000) {
+  await initializeDatabase();
+
   return app.listen(port, () => {
     console.log(`Expense Tracker is running at http://localhost:${port}/signup`);
   });
@@ -23,7 +46,12 @@ function startServer(port = process.env.PORT || 3000) {
 // Tests import app.js without starting a server. The server starts only when
 // this file is run directly with `npm start` or `node app.js`.
 if (require.main === module) {
-  startServer();
+  startServer().catch((error) => {
+    console.error("Server startup failed:", error.name);
+    process.exit(1);
+  });
 }
 
 module.exports = app;
+module.exports.startServer = startServer;
+module.exports.initializeDatabase = initializeDatabase;

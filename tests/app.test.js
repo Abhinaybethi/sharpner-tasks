@@ -1,13 +1,35 @@
 "use strict";
 
+// Force an isolated in-memory database before any module reads configuration.
+process.env.DB_DIALECT = "sqlite";
+process.env.DB_STORAGE = ":memory:";
+
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const bcrypt = require("bcryptjs");
 const app = require("../app");
+const { sequelize, initializeDatabase } = require("../config/database");
+const User = require("../models/user");
 
 let server;
 let baseUrl;
+let emailCounter = 0;
+
+function makeEmail() {
+  emailCounter += 1;
+  return `user${emailCounter}@example.com`;
+}
+
+function postSignup(body, rawBody) {
+  return fetch(`${baseUrl}/api/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: rawBody !== undefined ? rawBody : JSON.stringify(body),
+  });
+}
 
 before(async () => {
+  await initializeDatabase();
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -19,6 +41,8 @@ after(async () => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
   }
+
+  await sequelize.close();
 });
 
 test("GET / serves the signup page", async () => {
@@ -54,9 +78,84 @@ test("CSS and JavaScript assets are served correctly", async () => {
   const javascript = await jsResponse.text();
 
   assert.equal(jsResponse.status, 200);
-  assert.match(
-    jsResponse.headers.get("content-type"),
-    /javascript|ecmascript/i
-  );
+  assert.match(jsResponse.headers.get("content-type"), /javascript|ecmascript/i);
   assert.ok(javascript.length > 0);
+});
+
+test("POST /api/signup creates a user with a hashed password", async () => {
+  const email = makeEmail();
+  const password = "validpass123";
+
+  const response = await postSignup({
+    name: "  Abhinay Bethi  ",
+    email: email.toUpperCase(),
+    password,
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 201);
+  assert.equal(body.message, "User created successfully");
+  assert.deepEqual(Object.keys(body.user).sort(), ["email", "id", "name"]);
+  assert.equal(body.user.name, "Abhinay Bethi");
+  assert.equal(body.user.email, email);
+  assert.ok(!JSON.stringify(body).includes(password));
+
+  const storedUser = await User.findOne({ where: { email } });
+  assert.ok(storedUser);
+  assert.notEqual(storedUser.passwordHash, password);
+  assert.equal(await bcrypt.compare(password, storedUser.passwordHash), true);
+});
+
+test("POST /api/signup rejects duplicate email with User already exists", async () => {
+  const email = makeEmail();
+  const body = {
+    name: "First User",
+    email,
+    password: "validpass123",
+  };
+
+  const first = await postSignup(body);
+  assert.equal(first.status, 201);
+
+  const duplicate = await postSignup({
+    ...body,
+    name: "Second User",
+    email: email.toUpperCase(),
+  });
+  const duplicateBody = await duplicate.json();
+
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicateBody.message, "User already exists");
+});
+
+test("POST /api/signup reports missing fields", async () => {
+  const response = await postSignup({});
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.message, "Validation failed");
+  assert.equal(body.errors.name, "Name is required.");
+  assert.equal(body.errors.email, "Email is required.");
+  assert.equal(body.errors.password, "Password is required.");
+});
+
+test("POST /api/signup reports invalid email and short password", async () => {
+  const response = await postSignup({
+    name: "Test User",
+    email: "not-an-email",
+    password: "short",
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.errors.email, "Enter a valid email address.");
+  assert.equal(body.errors.password, "Password must be at least 8 characters.");
+});
+
+test("POST /api/signup rejects malformed JSON", async () => {
+  const response = await postSignup(null, '{"name":');
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.message, "Invalid JSON body.");
 });

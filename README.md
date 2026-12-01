@@ -1,46 +1,59 @@
-# Expense Tracker — Signup Screen Frontend
+# Expense Tracker — Signup Screen and Backend API
 
 ## Project overview
 
-This repository contains the first module of the Sharpener Expense Tracker application: a modern, accessible signup screen served by a small Express.js application.
+This repository contains the first two modules of the Sharpener Expense Tracker application:
 
-The screen collects a full name, email address, and password. JavaScript validates the form in the browser, shows clear field-specific errors, supports a password visibility toggle, and displays a loading state followed by explicit success feedback. The success message states that validation does **not** create an account.
+1. An accessible, responsive signup screen built with HTML, CSS, and vanilla JavaScript.
+2. An Express signup API that validates input, hashes the password with bcrypt, and stores the user through Sequelize.
 
-This module is intentionally frontend-only. It prepares a reusable in-memory user data object for a later backend module, but it does not implement registration, a database, authentication, payments, or deployment.
+The frontend collects a full name, email address, and password, then calls `POST /api/signup`. The API validates the request again on the server, rejects duplicate emails with `User already exists`, hashes the password before storage, and returns only public user fields.
+
+Authentication, JWT, expense CRUD, payments, reports, and deployment are intentionally deferred to later assignments.
 
 ## Assignment requirements
 
-- Build a signup screen for the Expense Tracker application.
-- Collect name, email, and password.
-- Use a clean financial-application aesthetic with a minimal green and white palette.
-- Provide accessible labels, inline validation, keyboard navigation, and responsive layout.
-- Implement form handling with `addEventListener()` and `event.preventDefault()`.
-- Validate required fields, whitespace-only names, email format, and an 8-character minimum password.
-- Add a show/hide password control and successful-validation feedback.
-- Serve static assets with Express at `/` and `/signup`.
-- Use `process.env.PORT` with `3000` as the default.
-- Configure `npm start` and `npm test`.
-- Keep the structure ready for future backend modules.
-- Do not store passwords in browser storage, logs, cookies, or files.
+- Accept name, email, and password from the frontend.
+- Call the backend API from the signup form.
+- Store the user in a database.
+- Validate input on both client and server.
+- Handle cases such as missing fields, invalid email, short password, malformed JSON, and duplicate users.
+- Show `User already exists` when the email is already registered.
+- Keep passwords out of browser storage, logs, responses, and source files.
+- Push the code to Git and report the commit ID.
 
 ## Reference review
 
-- The Google Play listing for **Day-to-day Expenses** was accessible. It confirmed the practical personal-finance direction: quick entry, categories, reports, and a simple user-friendly interface.
-- The YouTube embed returned a player configuration error in this environment, so the demo video content could not be inspected. Public metadata identified it as Sharpener’s **“Signup page frontend Demo.”** Implementation therefore follows the written assignment requirements.
+- The Google Play listing for **Day-to-day Expenses** was accessible and confirms the simple personal-finance direction of the application.
+- No new demo video URL was supplied with this assignment. The earlier Sharpener signup frontend embed was not viewable in this environment, so implementation follows the written requirements.
 
 ## Technology stack
 
 - Node.js
 - Express.js
-- HTML5
-- CSS3
-- Vanilla JavaScript
-- Node’s built-in test runner (`node:test`) — no extra test framework dependency
+- Sequelize ORM
+- MySQL (`mysql2`) via environment variables
+- SQLite (`sqlite3`) as the zero-config local/test database
+- bcryptjs for password hashing
+- HTML5, CSS3, vanilla JavaScript
+- Node’s built-in test runner (`node:test`)
 
 ## Folder structure
 
 ```text
 expense-tracker/
+├── config/
+│   └── database.js
+├── controllers/
+│   └── signupController.js
+├── models/
+│   └── user.js
+├── routes/
+│   └── signup.js
+├── services/
+│   └── userService.js
+├── utils/
+│   └── validation.js
 ├── public/
 │   ├── signup.html
 │   ├── css/
@@ -50,12 +63,15 @@ expense-tracker/
 ├── tests/
 │   ├── app.test.js
 │   └── validation.test.js
+├── .env.example
+├── .gitignore
 ├── app.js
 ├── package.json
 ├── package-lock.json
-├── .gitignore
 └── README.md
 ```
+
+A local `data/` folder is created automatically for SQLite and is ignored by Git.
 
 ## Installation
 
@@ -66,103 +82,163 @@ cd expense-tracker
 npm install
 ```
 
-## Running the application
+## Database configuration
 
-Start the Express server:
+SQLite is the default so the project runs without setup:
+
+```text
+DB_DIALECT=sqlite
+DB_STORAGE=./data/expense-tracker.sqlite
+```
+
+To use MySQL, set these environment variables before starting the app:
+
+```text
+DB_DIALECT=mysql
+DB_HOST=localhost
+DB_PORT=3306
+DB_NAME=expense_tracker
+DB_USER=your_user
+DB_PASSWORD=your_password
+```
+
+See `.env.example`. The app does not require a `.env` file; set variables in your shell or deployment platform. Never commit real credentials.
+
+`sequelize.sync()` creates the `users` table automatically for development. Production should use reviewed migrations instead.
+
+## Running the application
 
 ```bash
 npm start
 ```
 
-Then open:
+Open:
 
 ```text
 http://localhost:3000/
 http://localhost:3000/signup
 ```
 
-To use a different port:
-
-```bash
-PORT=4000 npm start
-```
-
-On Windows PowerShell:
+Override the port with `process.env.PORT`:
 
 ```powershell
 $env:PORT = 4000
 npm start
 ```
 
-## Testing
+## Signup API
 
-Run the automated suite:
+### `POST /api/signup`
+
+Request body:
+
+```json
+{
+  "name": "Abhinay Bethi",
+  "email": "abhinay@example.com",
+  "password": "validpass123"
+}
+```
+
+Successful response — `201 Created`:
+
+```json
+{
+  "message": "User created successfully",
+  "user": {
+    "id": 1,
+    "name": "Abhinay Bethi",
+    "email": "abhinay@example.com"
+  }
+}
+```
+
+The password and password hash are never returned.
+
+Error responses:
+
+| Status | Response | Cause |
+|---|---|---|
+| `400` | `{ "message": "Validation failed", "errors": { ... } }` | Missing/invalid fields |
+| `400` | `{ "message": "Invalid JSON body." }` | Malformed JSON |
+| `409` | `{ "message": "User already exists" }` | Duplicate email |
+| `500` | `{ "message": "Unable to create account. Please try again." }` | Unexpected database/server error |
+
+Example using `curl`:
+
+```bash
+curl -X POST http://localhost:3000/api/signup ^
+  -H "Content-Type: application/json" ^
+  -d "{\"name\":\"Abhinay Bethi\",\"email\":\"abhinay@example.com\",\"password\":\"validpass123\"}"
+```
+
+Postman can be used with the same method, URL, header, and JSON body.
+
+## Testing
 
 ```bash
 npm test
 ```
 
-The suite uses Node’s built-in test runner and checks:
+The suite uses an isolated in-memory SQLite database and currently has **14 passing tests**. It checks:
 
-- `/` and `/signup` both serve the signup page.
-- CSS and JavaScript assets are served with correct content types.
-- Empty fields, whitespace-only names, invalid emails, and short passwords produce field-specific errors.
-- Valid details pass validation and build the expected in-memory user draft.
-- The client source does not use `localStorage`, `sessionStorage`, `document.cookie`, or console logging.
+- Page routes and static assets.
+- Successful signup and bcrypt hash storage.
+- Duplicate email handling, including case differences.
+- Missing fields, invalid email, short password, and malformed JSON.
+- No password or hash in the API response.
+- Frontend validation helpers and absence of browser storage/console logging.
 
-### Verification performed
+### Additional verification performed
 
-- `npm test`: **9 tests passed, 0 failed**.
-- Browser checks confirmed page load, CSS/JavaScript loading, empty submission, whitespace-only name, invalid email, short password, valid submission, loading state, success state, password toggle, keyboard tab order, and keyboard activation of the toggle.
-- Browser console: **no errors**.
-- Browser storage: `localStorage` empty, `sessionStorage` empty, cookies empty after valid submission.
-- Responsive check at 390px: mobile media query active, password row stacks, no horizontal overflow.
-- Lighthouse: **Accessibility 100, Best Practices 100, SEO 100**, no reported failures.
-- Server log contained only startup output; no form data or password was logged.
+- Browser submission created a user and returned `201`.
+- Re-submitting the same email returned `409` and displayed `User already exists` in both the status region and the email field error.
+- A direct database check confirmed the stored value was a bcrypt hash, not plaintext, and matched the submitted password.
+- Browser console had no application JavaScript errors. The only console entry was the intentional browser network log for the `409` duplicate test.
+- `localStorage`, `sessionStorage`, and cookies remained empty.
+- Server log contained only startup output; no form data or passwords were logged.
+- Lighthouse: Accessibility 100, Best Practices 100, SEO 100, no failures.
+- `npm audit --omit=dev`: 0 vulnerabilities.
 
-### Manual/browser limitations
+### Limitations
 
-- Screenshots were not captured because the available browser reported that its window was not visible, even though automation worked. No image files are claimed.
-- The YouTube demo video could not be viewed in this environment; see **Reference review** above.
+- The MySQL service was available locally, but no usable credentials were provided in this environment. Local verification therefore used SQLite; MySQL connection is configured and ready through environment variables.
+- Screenshots were not captured because the available browser reported that its window was not visible. No image files are claimed.
+- Postman was optional; equivalent HTTP requests were verified through automated tests and the browser.
 
 ## Current functionality
 
-- Express serves static files from `public/`.
-- Both `/` and `/signup` render `public/signup.html`.
-- Responsive green-and-white signup card with Expense Tracker branding.
-- Accessible labels, `aria-describedby`, `aria-invalid`, live regions, and visible focus styles.
-- Show/hide password button with `aria-pressed` state and focus returned to the password field.
-- Custom validation using `addEventListener()`, `event.preventDefault()`, and pure helper functions.
-- Error messages are specific to each field.
-- Loading state disables the form while validation is simulated.
-- Success state explicitly says no account has been created.
-- A reusable `userDraft` object is created in memory for future backend integration.
-- No passwords are written to browser storage, cookies, files, or console output.
+- Responsive green-and-white signup page with accessible labels and keyboard navigation.
+- Client-side validation before the API call.
+- Show/hide password control.
+- `fetch()` call to `POST /api/signup` with loading, success, duplicate, and network-error states.
+- Server-side validation independent of the browser.
+- Sequelize `User` model with unique, normalized email.
+- bcrypt password hashing with 12 salt rounds.
+- Public-only user responses.
+- Environment-driven SQLite/MySQL configuration.
 
 ## Future development roadmap
 
-These items are intentionally **not implemented** in this first assignment:
-
-1. Signup API endpoint and server-side validation.
-2. MySQL database with Sequelize models and migrations.
-3. bcrypt password hashing.
-4. Login, logout, and session handling.
-5. JWT authorization and protected routes.
-6. Expense create/read/update/delete operations.
-7. Premium membership flags and plan management.
-8. Payment integration.
-9. Expense reports and charts.
-10. AWS deployment and production configuration.
+1. Login API and password verification.
+2. JWT issuance and protected routes.
+3. Expense create/read/update/delete APIs.
+4. Expense categories and monthly reports.
+5. Premium membership flags.
+6. Payment integration.
+7. Production MySQL migrations and deployment.
+8. AWS hosting and CI/CD.
 
 ## Key concepts for interviews
 
-- **Express static middleware:** `express.static()` serves CSS, JavaScript, and other files from a public directory.
-- **Separating app startup from tests:** `app.js` exports the Express app and only calls `listen()` when run directly (`require.main === module`). Tests can import the app without binding a fixed port.
-- **`process.env.PORT`:** deployment platforms inject a port through the environment; `|| 3000` provides a local fallback.
-- **`event.preventDefault()`:** stops the browser’s default form submission so JavaScript can validate first.
-- **Pure validation functions:** helpers return strings instead of changing the DOM, making them easy to unit test.
-- **Accessibility:** labels, live regions, `aria-invalid`, and visible focus styles make errors and state changes understandable to assistive technology.
-- **In-memory draft:** the user object exists only while the page is open. Persisting credentials is deliberately deferred to a secure backend with hashing.
+- **Two-layer validation:** the browser gives fast feedback, but the server must validate again because clients can be bypassed.
+- **Sequelize model:** describes the `users` table and enforces constraints such as unique email.
+- **bcrypt hashing:** stores a salted one-way hash instead of the original password.
+- **Unique constraint:** protects against duplicate emails and catches race conditions even if two requests arrive together.
+- **HTTP status codes:** `201` for creation, `400` for bad input, `409` for conflict, `500` for unexpected failures.
+- **`express.json()`:** parses JSON request bodies; its parse errors are handled with a clear `400` response.
+- **Environment configuration:** database settings come from `process.env`, keeping secrets out of source code.
+- **Safe logging and responses:** error handlers log only error types and responses exclude credentials.
 
 ## License
 

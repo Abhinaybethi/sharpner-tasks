@@ -1,11 +1,12 @@
 "use strict";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const VALIDATION_DELAY_MS = 600;
+const SIGNUP_ENDPOINT = "/api/signup";
 
 /**
- * The module keeps a plain object ready for a future backend module.
- * It lives in memory only: it is never written to browser storage, logs or files.
+ * A short-lived in-memory object prepared for the signup API.
+ * It is never written to browser storage, logs or files, and is cleared
+ * as soon as the request finishes.
  */
 let userDraft = null;
 
@@ -93,8 +94,6 @@ function initializeSignupForm() {
   const submitLabel = document.getElementById("submit-label");
   const passwordToggle = document.getElementById("password-toggle");
 
-  let validationTimer = null;
-
   function setFieldError(fieldName, message) {
     const input = fields[fieldName];
     const error = errorElements[fieldName];
@@ -127,7 +126,7 @@ function initializeSignupForm() {
     passwordToggle.disabled = isBusy;
     submitButton.disabled = isBusy;
     submitButton.classList.toggle("is-loading", isBusy);
-    submitLabel.textContent = isBusy ? "Checking…" : "Create account";
+    submitLabel.textContent = isBusy ? "Creating…" : "Create account";
   }
 
   Object.entries(fields).forEach(([fieldName, input]) => {
@@ -160,7 +159,7 @@ function initializeSignupForm() {
     fields.password.focus();
   });
 
-  form.addEventListener("submit", (event) => {
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
 
     if (submitButton.disabled) {
@@ -190,22 +189,47 @@ function initializeSignupForm() {
       return;
     }
 
-    setStatus("Checking your details…", "info");
+    userDraft = createUserDraft(values);
+    setStatus("Creating your account…", "info");
     setFormBusy(true);
 
-    validationTimer = window.setTimeout(() => {
-      userDraft = createUserDraft(values);
+    try {
+      const response = await fetch(SIGNUP_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(userDraft),
+      });
 
-      setFormBusy(false);
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        const message =
+          result.message || "Unable to create account. Please try again.";
+
+        if (response.status === 409) {
+          setFieldError("email", "User already exists");
+        }
+
+        setStatus(message, "error");
+        status.focus();
+        return;
+      }
+
       form.reset();
       clearFieldErrors();
       setStatus(
-        "Validation passed. No account has been created yet; backend integration will be added in a future module.",
+        "Account created successfully. Sign in will be available in the next module.",
         "success"
       );
       status.focus();
-      validationTimer = null;
-    }, VALIDATION_DELAY_MS);
+    } catch {
+      setStatus("Unable to reach the server. Please try again.", "error");
+      status.focus();
+    } finally {
+      // The password should not stay in memory after the request completes.
+      userDraft = null;
+      setFormBusy(false);
+    }
   });
 }
 
