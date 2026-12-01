@@ -24,16 +24,18 @@ const User = sequelize.define(
       allowNull: false,
       unique: {
         name: "users_email_unique",
-        msg: "User already exists",
+        msg: "Email already registered",
       },
       validate: {
         isEmail: { msg: "Enter a valid email address." },
       },
     },
-    passwordHash: {
+    password: {
       type: DataTypes.STRING(255),
       allowNull: false,
-      field: "password_hash",
+      validate: {
+        notEmpty: { msg: "Password is required." },
+      },
     },
   },
   {

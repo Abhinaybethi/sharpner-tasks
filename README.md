@@ -1,36 +1,44 @@
-# Expense Tracker — Signup/Login Frontend and Signup API
+# Expense Tracker — Secure Signup and Login
 
 ## Project overview
 
-This repository contains the first three modules of the Sharpener Expense Tracker application:
+This repository contains the secure signup and login modules of the Sharpener Expense Tracker application:
 
-1. An accessible, responsive signup screen built with HTML, CSS, and vanilla JavaScript.
-2. An Express signup API that validates input, hashes the password with bcrypt, and stores the user through Sequelize.
-3. A login screen that validates credentials, calls `POST /api/login`, shows loading/success/error states, and links new users to the signup page.
+1. **Signup screen frontend** — HTML5, CSS3, vanilla JavaScript with client-side validation, show/hide password, and responsive design.
+2. **Login screen frontend** — Matching login page with client-side validation, show/hide password, loading states, and a link back to signup.
+3. **Secure signup backend API** — `POST /user/signup` with server-side validation, bcrypt password hashing (10 salt rounds), and MySQL storage via Sequelize ORM.
+4. **Secure login backend API** — `POST /user/login` with bcrypt password comparison, generic authentication failure messages, and rate limiting.
 
-The login backend is intentionally **not implemented yet**; it belongs to the next assignment. The frontend already targets `/api/login` and handles a missing endpoint gracefully.
-
-Authentication tokens, JWT, expense CRUD, payments, reports, and deployment are deferred to later assignments.
+Passwords are never stored in plaintext, never returned in API responses, never logged, and never written to browser storage.
 
 ## Assignment requirements
 
-Current assignment:
-
-- Build the login page using JavaScript, HTML, and CSS.
-- Take the email/password object on submit and call the corresponding backend API.
-- Show a signup button at the bottom for new users.
-- Keep the design consistent with the reference mobile application.
-- Push the code to Git and report the commit ID.
-
-Earlier completed assignments:
-
-- Signup screen with client-side validation.
-- Signup API with duplicate-user handling and database storage.
+- Accept name, email, and password from the frontend signup form.
+- Call the backend API (`POST /user/signup`) and store the user in MySQL.
+- Validate all incoming fields on the server (name, email, password).
+- Reject missing or invalid fields with HTTP 400.
+- Trim the name and normalize the email (lowercase).
+- Require a minimum password length of 8 characters.
+- Reject passwords exceeding bcrypt's 72-byte input limit.
+- Check whether the email already exists (HTTP 409).
+- Hash the password asynchronously using bcrypt with 10 salt rounds.
+- Store only the password hash in MySQL.
+- Handle duplicate email database constraint errors safely.
+- Never include passwords or password hashes in API responses.
+- Accept email and password from the frontend login form.
+- Call the backend API (`POST /user/login`) and verify credentials.
+- Use the same generic error message for nonexistent accounts and incorrect passwords (HTTP 401).
+- Apply rate limiting to authentication endpoints (HTTP 429).
+- Redirect to the login page after successful registration.
+- Provide a working login/signup navigation link between pages.
+- Never store passwords in localStorage, sessionStorage, or cookies.
+- Never print passwords in the browser console.
+- Use `textContent` for safe DOM updates.
 
 ## Reference review
 
 - The Google Play listing for **Day-to-day Expenses** was accessible and confirms the simple personal-finance direction of the application.
-- No demo video URL was supplied for this assignment, so implementation follows the written requirements and the existing project design.
+- Reference videos were not directly accessible in this environment. Implementation follows the written assignment requirements.
 
 ## Technology stack
 
@@ -38,10 +46,11 @@ Earlier completed assignments:
 - Express.js
 - Sequelize ORM
 - MySQL (`mysql2`) via environment variables
-- SQLite (`sqlite3`) as the zero-config local/test database
 - bcryptjs for password hashing
+- dotenv for environment configuration
+- express-rate-limit for authentication rate limiting
 - HTML5, CSS3, vanilla JavaScript
-- Node’s built-in test runner (`node:test`)
+- Node's built-in test runner (`node:test`)
 
 ## Folder structure
 
@@ -50,15 +59,13 @@ expense-tracker/
 ├── config/
 │   └── database.js
 ├── controllers/
-│   └── signupController.js
+│   └── user.js
+├── middleware/
+│   └── rateLimiter.js
 ├── models/
 │   └── user.js
 ├── routes/
-│   └── signup.js
-├── services/
-│   └── userService.js
-├── utils/
-│   └── validation.js
+│   └── user.js
 ├── public/
 │   ├── signup.html
 │   ├── login.html
@@ -70,8 +77,8 @@ expense-tracker/
 │       └── login.js
 ├── tests/
 │   ├── app.test.js
-│   ├── validation.test.js
-│   └── login.test.js
+│   ├── login.test.js
+│   └── validation.test.js
 ├── .env.example
 ├── .gitignore
 ├── app.js
@@ -80,40 +87,48 @@ expense-tracker/
 └── README.md
 ```
 
-A local `data/` folder is created automatically for SQLite and is ignored by Git.
+The `.env` file (containing real credentials) is excluded from Git. A local `data/` folder is ignored if present.
 
 ## Installation
 
-Requires Node.js 18 or newer.
+Requires Node.js 18 or newer and a MySQL server.
 
 ```bash
 cd expense-tracker
 npm install
 ```
 
-## Database configuration
+## MySQL setup
 
-SQLite is the default so the project runs without setup:
+1. Ensure MySQL is running locally.
+2. Create the database:
 
-```text
-DB_DIALECT=sqlite
-DB_STORAGE=./data/expense-tracker.sqlite
+```sql
+CREATE DATABASE expense_tracker CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
-To use MySQL, set these environment variables before starting the app:
+3. Create a MySQL user (or use an existing one) with access to the `expense_tracker` database.
 
-```text
-DB_DIALECT=mysql
+## Environment configuration
+
+Copy `.env.example` to `.env` and fill in your MySQL credentials:
+
+```bash
+cp .env.example .env
+```
+
+Then edit `.env` with your values:
+
+```env
+PORT=3000
 DB_HOST=localhost
 DB_PORT=3306
 DB_NAME=expense_tracker
-DB_USER=your_user
-DB_PASSWORD=your_password
+DB_USER=your_mysql_user
+DB_PASSWORD=your_mysql_password
 ```
 
-See `.env.example`. Never commit real credentials.
-
-`sequelize.sync()` creates the `users` table automatically for development. Production should use reviewed migrations instead.
+Never commit `.env` — it is excluded from Git via `.gitignore`.
 
 ## Running the application
 
@@ -129,77 +144,177 @@ http://localhost:3000/signup
 http://localhost:3000/login
 ```
 
-Override the port with `process.env.PORT`.
+Override the port with `process.env.PORT`:
 
-## Pages
+```powershell
+$env:PORT = 4000
+npm start
+```
 
-| Route | Purpose |
-|---|---|
-| `/` | Signup page |
-| `/signup` | Signup page |
-| `/login` | Login page |
+## API endpoints
 
-Both pages share the same branding and card styling. Each page links to the other using a bottom signup/login button.
-
-## Signup API
-
-### `POST /api/signup`
+### `POST /user/signup`
 
 Request:
 
 ```json
 {
-  "name": "Abhinay Bethi",
-  "email": "abhinay@example.com",
-  "password": "validpass123"
+  "name": "Test User",
+  "email": "test@example.com",
+  "password": "ExamplePassword123"
 }
 ```
 
-Successful response — `201 Created`:
+Success — `201 Created`:
 
 ```json
 {
   "message": "User created successfully",
   "user": {
     "id": 1,
-    "name": "Abhinay Bethi",
-    "email": "abhinay@example.com"
+    "name": "Test User",
+    "email": "test@example.com"
   }
 }
 ```
 
-Duplicate email — `409 Conflict`:
+Error responses:
 
-```json
-{ "message": "User already exists" }
-```
+| Status | Message | Cause |
+|---|---|---|
+| `400` | `Name is required.` | Missing or invalid name |
+| `400` | `Name must be at most 100 characters.` | Name too long |
+| `400` | `Email is required.` | Missing email |
+| `400` | `Enter a valid email address.` | Invalid email format |
+| `400` | `Email must be at most 255 characters.` | Email too long |
+| `400` | `Password is required.` | Missing password |
+| `400` | `Password must be at least 8 characters.` | Password too short |
+| `400` | `Password is too long.` | Exceeds bcrypt 72-byte limit |
+| `409` | `Email already registered` | Duplicate email |
+| `429` | `Too many requests. Please try again later.` | Rate limited |
+| `500` | `Unexpected server error.` | Server failure |
 
-Other responses: `400` for validation or malformed JSON, `500` for unexpected errors.
+The password and password hash are never returned.
 
-## Login API contract (frontend ready, backend pending)
+### `POST /user/login`
 
-### `POST /api/login`
-
-The login page sends:
+Request:
 
 ```json
 {
-  "email": "abhinay@example.com",
-  "password": "validpass123"
+  "email": "test@example.com",
+  "password": "ExamplePassword123"
 }
 ```
 
-Expected future responses:
+Success — `200 OK`:
 
-| Status | Frontend behavior |
-|---|---|
-| `200` | Shows “Login request accepted…” |
-| `400` | Displays field errors returned by the API |
-| `401` | Shows “Invalid email or password.” |
-| `404` | Shows “Login service is not available yet.” |
-| Network failure | Shows “Unable to reach the server. Please try again.” |
+```json
+{
+  "message": "User login sucessful",
+  "user": {
+    "id": 1,
+    "name": "Test User",
+    "email": "test@example.com"
+  }
+}
+```
 
-No backend login route is implemented in this assignment.
+Error responses:
+
+| Status | Message | Cause |
+|---|---|---|
+| `400` | `Email is required.` | Missing email |
+| `400` | `Enter a valid email address.` | Invalid email format |
+| `400` | `Password is required.` | Missing password |
+| `401` | `Invalid email or password.` | Wrong password OR account not found (generic) |
+| `429` | `Too many requests. Please try again later.` | Rate limited |
+| `500` | `Unexpected server error.` | Server failure |
+
+Both nonexistent accounts and incorrect passwords return the same `401` message to prevent account enumeration.
+
+### Rate limiting
+
+Authentication endpoints (`/user/signup`, `/user/login`) are limited to **10 requests per 15 minutes per IP address**.
+
+## Database schema
+
+Table: `users`
+
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | INTEGER | Primary key, auto-increment |
+| `name` | VARCHAR(100) | NOT NULL |
+| `email` | VARCHAR(255) | NOT NULL, UNIQUE |
+| `password` | VARCHAR(255) | NOT NULL (bcrypt hash only) |
+| `createdAt` | DATETIME | NOT NULL |
+| `updatedAt` | DATETIME | NOT NULL |
+
+Sequelize creates the table automatically on startup (`sequelize.sync()` without `force`). Destructive operations like `sync({ force: true })` are never used.
+
+## Signup and login architecture
+
+### Backend (MVC)
+
+- **`config/database.js`** — Sequelize instance connected to MySQL via environment variables.
+- **`models/user.js`** — Sequelize `User` model with `name`, `email`, `password` (hash only). Email is normalized to lowercase in a `beforeValidate` hook.
+- **`middleware/rateLimiter.js`** — `express-rate-limit` middleware applied to auth routes.
+- **`controllers/user.js`** — `signup()` and `login()` controller functions with server-side validation, bcrypt hashing/comparison, and generic error messages.
+- **`routes/user.js`** — Express router mounting `POST /user/signup` and `POST /user/login` with rate limiting.
+- **`app.js`** — Express application mounting `/user` API routes and static page routes.
+
+### Frontend
+
+- **`public/signup.html`** — Name, email, password inputs; show/hide toggle; client-side validation; form submission via Fetch API to `/user/signup`; redirects to `/login` on success; link to `/login`.
+- **`public/js/signup.js`** — Validation, `fetch()` POST, loading state, duplicate-submission prevention, safe DOM updates via `textContent`, clears credentials from memory after request.
+- **`public/login.html`** — Email, password inputs; show/hide toggle; login button; loading state; inline errors; link to `/signup`.
+- **`public/js/login.js`** — Validation, `fetch()` POST to `/user/login`, loading state, generic error feedback for `401`/`404`, clears credentials from memory after request.
+- **`public/css/signup.css`** — Shared green/white financial aesthetic, responsive card layout.
+- **`public/css/login.css`** — Login-specific styling (auth switch button).
+
+## Password security explanation
+
+### Why plaintext passwords are dangerous
+
+If an attacker gains access to the database, plaintext passwords are immediately usable. Users often reuse passwords across services, so a breach here could compromise their accounts elsewhere.
+
+### Hashing vs encryption
+
+- **Encryption** is reversible: you can decrypt ciphertext back to the original password if you have the key.
+- **Hashing** is one-way: you cannot reverse a hash to recover the original password. To verify a password, you hash the candidate and compare it to the stored hash.
+
+### What bcrypt does
+
+bcrypt is a slow, adaptive password hashing function designed specifically for passwords. It combines the password with a random salt and runs it through multiple rounds of the Blowfish-based algorithm to produce a hash.
+
+### What a salt is
+
+A salt is random data added to each password before hashing. It ensures that two users with the same password get different hashes, defeating rainbow table and precomputed hash attacks.
+
+### What salt rounds mean
+
+Salt rounds (cost factor) determine how many iterations the algorithm performs. Higher rounds = slower hashing = more resistance to brute-force attacks. We use **10 salt rounds**, a good balance between security and performance.
+
+### How bcrypt.compare works
+
+`bcrypt.compare(candidate, storedHash)` extracts the salt from the stored hash, hashes the candidate with that salt, and compares the result to the stored hash. It returns `true` only if they match.
+
+### Authentication vs authorization
+
+- **Authentication** (this module): verifying who the user is (email + password check).
+- **Authorization**: determining what the authenticated user is allowed to do (deferred to a future module with JWT/sessions).
+
+### Why successful password verification alone does not establish a persistent session
+
+This module verifies credentials but does not issue tokens, cookies, or sessions. A future assignment will add JWT authorization and protected routes.
+
+### Why frontend validation alone is insufficient
+
+Frontend validation improves user experience but can be bypassed by disabling JavaScript or calling the API directly. The backend validates every request independently.
+
+### Why Sequelize is used
+
+Sequelize is an ORM that maps JavaScript objects to database rows. It uses parameterized queries internally, which prevents SQL injection. It also provides model validation, hooks (e.g., email normalization), and database portability.
 
 ## Testing
 
@@ -207,67 +322,34 @@ No backend login route is implemented in this assignment.
 npm test
 ```
 
-The suite uses an isolated in-memory SQLite database and currently has **19 passing tests**. It checks:
+The suite uses Node's built-in test runner. Integration tests require a running MySQL instance with credentials configured in `.env`.
 
-- Page routes and static assets, including the login page.
-- Signup API success, bcrypt hash storage, duplicate handling, validation, and malformed JSON.
-- Login page validation helpers and the `/api/login` request contract in source.
-- No browser storage or console logging in client scripts.
+### Test coverage
 
-### Additional verification performed
-
-- Browser loaded `/login` with CSS and JS assets and no console errors.
-- Empty form, invalid email, and short password showed correct inline errors.
-- Password toggle switched `password ↔ text` and updated `aria-pressed`/labels correctly.
-- Tab order: email → password → show/hide button → Log in → Sign up.
-- The Sign up button navigated to `/signup`, which links back to `/login`.
-- With a stubbed successful API response, the form sent `POST /api/login` with `Content-Type: application/json` and showed the success state.
-- With a stubbed `401`, it showed `Invalid email or password.`
-- With the real not-yet-implemented endpoint, it showed `Login service is not available yet.` after receiving `404`.
-- `localStorage`, `sessionStorage`, and cookies remained empty.
-- Responsive check at 390px: mobile media query active, signup button full width, no horizontal overflow.
-- Lighthouse: Accessibility 100, Best Practices 100, SEO 100, no failures.
-- `npm audit --omit=dev`: 0 vulnerabilities.
+- Page routes and static assets
+- Successful signup with bcrypt hash storage
+- Duplicate email rejection
+- Missing/invalid field validation
+- Excessively long password rejection (bcrypt 72-byte limit)
+- Successful login with matching credentials
+- Wrong password rejection (generic 401)
+- Unregistered email rejection (generic 401, same message as wrong password)
+- Login validation (missing fields, invalid email)
+- Frontend validation helpers
+- No browser storage or console logging in client scripts
 
 ### Limitations
 
-- The login backend does not exist yet; only the frontend and API contract are delivered.
-- No demo video URL was provided with this assignment.
+- Integration tests cannot run without MySQL credentials. Please configure `.env` with your local MySQL username and password, then run `npm test`.
 - Screenshots were not captured because the available browser reported that its window was not visible. No image files are claimed.
-- MySQL was not exercised locally because credentials were unavailable; MySQL configuration is implemented through environment variables.
+- JWT and persistent sessions are not implemented (deferred to a future module).
+- Production deployment will require HTTPS to protect credentials in transit.
 
-## Current functionality
+## GitHub submission
 
-- Responsive green-and-white signup and login pages.
-- Accessible labels, inline errors, live status regions, and keyboard navigation.
-- Show/hide password controls on both pages.
-- Signup form calls `POST /api/signup`.
-- Login form calls `POST /api/login`.
-- Cross-links between login and signup pages.
-- Server-side signup validation with Sequelize, unique email, and bcrypt hashing.
-- Public-only signup responses; no password or hash returned.
-- Environment-driven SQLite/MySQL configuration.
-
-## Future development roadmap
-
-1. Implement the login API with bcrypt password comparison.
-2. Issue JWT tokens and add protected routes.
-3. Expense create/read/update/delete APIs.
-4. Expense categories and monthly reports.
-5. Premium membership flags.
-6. Payment integration.
-7. Production MySQL migrations and deployment.
-8. AWS hosting and CI/CD.
-
-## Key concepts for interviews
-
-- **Form object creation:** the login handler builds `{ email, password }` and sends it as JSON.
-- **`fetch()` with `async/await`:** the UI waits for the API response while showing a loading state.
-- **Progressive integration:** the frontend targets an endpoint that will be implemented next, and handles `404` gracefully.
-- **Two-layer validation:** browser feedback improves UX; the backend must validate again for security.
-- **Accessibility:** labels, `aria-invalid`, live regions, visible focus, and natural tab order support keyboard and screen-reader users.
-- **Reusable CSS:** the login page loads the shared signup stylesheet plus a small login-specific stylesheet.
-- **No credential persistence:** credentials stay in memory only during the request.
+- **Repository:** https://github.com/Abhinaybethi/sharpner-tasks.git
+- **Branch:** `master`
+- **Commit message:** `feat: implement secure signup and login with bcrypt`
 
 ## License
 

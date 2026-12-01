@@ -1,7 +1,7 @@
 "use strict";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const SIGNUP_ENDPOINT = "/api/signup";
+const SIGNUP_ENDPOINT = "/user/signup";
 
 /**
  * A short-lived in-memory object prepared for the signup API.
@@ -207,7 +207,7 @@ function initializeSignupForm() {
           result.message || "Unable to create account. Please try again.";
 
         if (response.status === 409) {
-          setFieldError("email", "User already exists");
+          setFieldError("email", "Email already registered");
         }
 
         setStatus(message, "error");
@@ -215,13 +215,8 @@ function initializeSignupForm() {
         return;
       }
 
-      form.reset();
-      clearFieldErrors();
-      setStatus(
-        "Account created successfully. Sign in will be available in the next module.",
-        "success"
-      );
-      status.focus();
+      // Successful signup: redirect to login page.
+      window.location.href = "/login";
     } catch {
       setStatus("Unable to reach the server. Please try again.", "error");
       status.focus();

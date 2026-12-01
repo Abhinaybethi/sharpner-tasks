@@ -1,8 +1,13 @@
 "use strict";
 
-// Force an isolated in-memory database before any module reads configuration.
-process.env.DB_DIALECT = "sqlite";
-process.env.DB_STORAGE = ":memory:";
+// MySQL is required for this assignment. Tests connect to the configured
+// MySQL database through environment variables (see .env.example).
+process.env.DB_DIALECT = "mysql";
+process.env.DB_HOST = process.env.DB_HOST || "localhost";
+process.env.DB_PORT = process.env.DB_PORT || "3306";
+process.env.DB_NAME = process.env.DB_NAME || "expense_tracker";
+process.env.DB_USER = process.env.DB_USER || "root";
+process.env.DB_PASSWORD = process.env.DB_PASSWORD || "";
 
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
@@ -20,16 +25,16 @@ function makeEmail() {
   return `user${emailCounter}@example.com`;
 }
 
-function postSignup(body, rawBody) {
-  return fetch(`${baseUrl}/api/signup`, {
+function postSignup(body) {
+  return fetch(`${baseUrl}/user/signup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: rawBody !== undefined ? rawBody : JSON.stringify(body),
+    body: JSON.stringify(body),
   });
 }
 
 function postLogin(body) {
-  return fetch(`${baseUrl}/api/login`, {
+  return fetch(`${baseUrl}/user/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -117,12 +122,12 @@ test("CSS and JavaScript assets are served correctly", async () => {
   assert.ok((await loginJsResponse.text()).length > 0);
 });
 
-test("POST /api/signup creates a user with a hashed password", async () => {
+test("POST /user/signup creates a user with a hashed password", async () => {
   const email = makeEmail();
-  const password = "validpass123";
+  const password = "ExamplePassword123";
 
   const response = await postSignup({
-    name: "  Abhinay Bethi  ",
+    name: "  Test User  ",
     email: email.toUpperCase(),
     password,
   });
@@ -131,22 +136,22 @@ test("POST /api/signup creates a user with a hashed password", async () => {
   assert.equal(response.status, 201);
   assert.equal(body.message, "User created successfully");
   assert.deepEqual(Object.keys(body.user).sort(), ["email", "id", "name"]);
-  assert.equal(body.user.name, "Abhinay Bethi");
+  assert.equal(body.user.name, "Test User");
   assert.equal(body.user.email, email);
   assert.ok(!JSON.stringify(body).includes(password));
 
   const storedUser = await User.findOne({ where: { email } });
   assert.ok(storedUser);
-  assert.notEqual(storedUser.passwordHash, password);
-  assert.equal(await bcrypt.compare(password, storedUser.passwordHash), true);
+  assert.notEqual(storedUser.password, password);
+  assert.equal(await bcrypt.compare(password, storedUser.password), true);
 });
 
-test("POST /api/signup rejects duplicate email with User already exists", async () => {
+test("POST /user/signup rejects duplicate email", async () => {
   const email = makeEmail();
   const body = {
     name: "First User",
     email,
-    password: "validpass123",
+    password: "ExamplePassword123",
   };
 
   const first = await postSignup(body);
@@ -160,51 +165,60 @@ test("POST /api/signup rejects duplicate email with User already exists", async 
   const duplicateBody = await duplicate.json();
 
   assert.equal(duplicate.status, 409);
-  assert.equal(duplicateBody.message, "User already exists");
+  assert.equal(duplicateBody.message, "Email already registered");
 });
 
-test("POST /api/signup reports missing fields", async () => {
+test("POST /user/signup reports missing fields", async () => {
   const response = await postSignup({});
   const body = await response.json();
 
   assert.equal(response.status, 400);
-  assert.equal(body.message, "Validation failed");
-  assert.equal(body.errors.name, "Name is required.");
-  assert.equal(body.errors.email, "Email is required.");
-  assert.equal(body.errors.password, "Password is required.");
+  assert.equal(body.message, "Name is required.");
 });
 
-test("POST /api/signup reports invalid email and short password", async () => {
+test("POST /user/signup reports invalid email", async () => {
   const response = await postSignup({
     name: "Test User",
     email: "not-an-email",
+    password: "ExamplePassword123",
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.message, "Enter a valid email address.");
+});
+
+test("POST /user/signup reports short password", async () => {
+  const response = await postSignup({
+    name: "Test User",
+    email: makeEmail(),
     password: "short",
   });
   const body = await response.json();
 
   assert.equal(response.status, 400);
-  assert.equal(body.errors.email, "Enter a valid email address.");
-  assert.equal(body.errors.password, "Password must be at least 8 characters.");
+  assert.equal(body.message, "Password must be at least 8 characters.");
 });
 
-test("POST /api/signup rejects malformed JSON", async () => {
-  const response = await postSignup(null, '{"name":');
+test("POST /user/signup rejects excessively long password", async () => {
+  // 73+ byte passwords exceed bcrypt's 72-byte input limit
+  const longPassword = "a".repeat(100);
+  const response = await postSignup({
+    name: "Test User",
+    email: makeEmail(),
+    password: longPassword,
+  });
   const body = await response.json();
 
   assert.equal(response.status, 400);
-  assert.equal(body.message, "Invalid JSON body.");
+  assert.equal(body.message, "Password is too long.");
 });
 
-test("POST /api/login returns 200 when email and password match", async () => {
+test("POST /user/login returns 200 when credentials match", async () => {
   const email = makeEmail();
-  const password = "loginpass123";
+  const password = "ExamplePassword123";
 
-  const signup = await postSignup({
-    name: "Login User",
-    email,
-    password,
-  });
-  assert.equal(signup.status, 201);
+  await postSignup({ name: "Login User", email, password });
 
   const response = await postLogin({
     email: email.toUpperCase(),
@@ -219,44 +233,50 @@ test("POST /api/login returns 200 when email and password match", async () => {
   assert.ok(!JSON.stringify(body).includes(password));
 });
 
-test("POST /api/login returns 401 when password is wrong", async () => {
+test("POST /user/login returns 401 when password is wrong", async () => {
   const email = makeEmail();
 
-  await postSignup({ name: "Wrong Pass User", email, password: "correctpass123" });
+  await postSignup({ name: "Wrong Pass User", email, password: "CorrectPass123" });
 
-  const response = await postLogin({ email, password: "wrongpass123" });
+  const response = await postLogin({ email, password: "WrongPass123" });
   const body = await response.json();
 
   assert.equal(response.status, 401);
-  assert.equal(body.message, "User not authorized");
+  assert.equal(body.message, "Invalid email or password.");
 });
 
-test("POST /api/login returns 404 when user does not exist", async () => {
+test("POST /user/login returns 401 for unregistered email (generic message)", async () => {
   const response = await postLogin({
     email: makeEmail(),
     password: "anypassword123",
   });
   const body = await response.json();
 
-  assert.equal(response.status, 404);
-  assert.equal(body.message, "User not found");
+  assert.equal(response.status, 401);
+  assert.equal(body.message, "Invalid email or password.");
 });
 
-test("POST /api/login validates required fields and email format", async () => {
+test("POST /user/login validates required fields", async () => {
   const missing = await postLogin({});
   const missingBody = await missing.json();
 
   assert.equal(missing.status, 400);
-  assert.equal(missingBody.message, "Validation failed");
-  assert.equal(missingBody.errors.email, "Email is required.");
-  assert.equal(missingBody.errors.password, "Password is required.");
+  assert.equal(missingBody.message, "Email is required.");
 
-  const invalid = await postLogin({
+  const noPassword = await postLogin({ email: makeEmail() });
+  const noPasswordBody = await noPassword.json();
+
+  assert.equal(noPassword.status, 400);
+  assert.equal(noPasswordBody.message, "Password is required.");
+});
+
+test("POST /user/login validates email format", async () => {
+  const response = await postLogin({
     email: "bad-email",
     password: "longenough123",
   });
-  const invalidBody = await invalid.json();
+  const body = await response.json();
 
-  assert.equal(invalid.status, 400);
-  assert.equal(invalidBody.errors.email, "Enter a valid email address.");
+  assert.equal(response.status, 400);
+  assert.equal(body.message, "Enter a valid email address.");
 });

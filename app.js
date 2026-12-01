@@ -1,9 +1,10 @@
 "use strict";
 
+require("dotenv").config();
+
 const express = require("express");
 const path = require("path");
-const signupRoutes = require("./routes/signup");
-const loginRoutes = require("./routes/login");
+const userRoutes = require("./routes/user");
 const { initializeDatabase } = require("./config/database");
 
 const app = express();
@@ -11,9 +12,8 @@ const publicDirectory = path.join(__dirname, "public");
 
 app.use(express.json({ limit: "10kb" }));
 
-// API routes are mounted before static files so /api/* is handled by Express.
-app.use("/api", signupRoutes);
-app.use("/api", loginRoutes);
+// API routes are mounted before static files so /user/* is handled by Express.
+app.use("/user", userRoutes);
 
 // Page routes. Static middleware below handles direct asset requests such as
 // /css/signup.css, /css/login.css, /js/signup.js and /js/login.js.
@@ -38,7 +38,7 @@ app.use((error, request, response, next) => {
 
   // Log only the error type: request bodies may contain sensitive data.
   console.error("Unhandled request error:", error.name);
-  return response.status(500).json({ message: "Something went wrong." });
+  return response.status(500).json({ message: "Unexpected server error." });
 });
 
 async function startServer(port = process.env.PORT || 3000) {

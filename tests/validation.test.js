@@ -70,5 +70,5 @@ test("client code avoids persistent storage and console logging", () => {
   assert.doesNotMatch(source, /localStorage|sessionStorage|document\.cookie/);
   assert.doesNotMatch(source, /console\.(log|info|debug|warn|error)/);
   assert.match(source, /fetch\(SIGNUP_ENDPOINT/);
-  assert.match(source, /const SIGNUP_ENDPOINT = "\/api\/signup"/);
+  assert.match(source, /const SIGNUP_ENDPOINT = "\/user\/signup"/);
 });

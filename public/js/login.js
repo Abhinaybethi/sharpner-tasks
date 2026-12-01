@@ -1,7 +1,7 @@
 "use strict";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const LOGIN_ENDPOINT = "/api/login";
+const LOGIN_ENDPOINT = "/user/login";
 
 /** Short-lived credentials prepared for the login API. */
 let loginDraft = null;
@@ -180,20 +180,13 @@ function initializeLoginForm() {
       const result = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        if (result.errors) {
-          Object.keys(fields).forEach((fieldName) => {
-            if (result.errors[fieldName]) {
-              setFieldError(fieldName, result.errors[fieldName]);
-            }
-          });
-        }
+        // Both 401 and 404 use the same generic message so the frontend
+        // does not reveal whether an account exists.
+        let message =
+          result.message || "Unable to log in. Please try again.";
 
-        let message = result.message || "Unable to log in. Please try again.";
-
-        // A 404 from Express means the API route has not been deployed yet.
-        // A 404 with "User not found" is a real login result from the backend.
-        if (response.status === 404 && message === "Route not found") {
-          message = "Login service is not available yet.";
+        if (response.status === 401 || response.status === 404) {
+          message = "Invalid email or password.";
         }
 
         setStatus(message, "error");

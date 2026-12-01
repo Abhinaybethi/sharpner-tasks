@@ -50,7 +50,7 @@ test("login client calls the login API without using persistent storage", () => 
     "utf8"
   );
 
-  assert.match(source, /const LOGIN_ENDPOINT = "\/api\/login"/);
+  assert.match(source, /const LOGIN_ENDPOINT = "\/user\/login"/);
   assert.match(source, /fetch\(LOGIN_ENDPOINT/);
   assert.doesNotMatch(source, /localStorage|sessionStorage|document\.cookie/);
   assert.doesNotMatch(source, /console\.(log|info|debug|warn|error)/);
