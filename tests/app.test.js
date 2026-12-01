@@ -64,6 +64,20 @@ test("GET /signup serves the same signup page", async () => {
   assert.equal(response.status, 200);
   assert.match(html, /id="signup-title"/);
   assert.match(html, /Create your account/);
+  assert.match(html, /href="\/login"/);
+});
+
+test("GET /login serves the login page", async () => {
+  const response = await fetch(`${baseUrl}/login`);
+  const html = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /text\/html/);
+  assert.match(html, /<title>Log In \| Expense Tracker<\/title>/);
+  assert.match(html, /id="login-form"/);
+  assert.match(html, /href="\/css\/login\.css"/);
+  assert.match(html, /src="\/js\/login\.js" defer/);
+  assert.match(html, /href="\/signup"/);
 });
 
 test("CSS and JavaScript assets are served correctly", async () => {
@@ -80,6 +94,19 @@ test("CSS and JavaScript assets are served correctly", async () => {
   assert.equal(jsResponse.status, 200);
   assert.match(jsResponse.headers.get("content-type"), /javascript|ecmascript/i);
   assert.ok(javascript.length > 0);
+
+  const loginCssResponse = await fetch(`${baseUrl}/css/login.css`);
+  assert.equal(loginCssResponse.status, 200);
+  assert.match(loginCssResponse.headers.get("content-type"), /text\/css/);
+  assert.ok((await loginCssResponse.text()).length > 0);
+
+  const loginJsResponse = await fetch(`${baseUrl}/js/login.js`);
+  assert.equal(loginJsResponse.status, 200);
+  assert.match(
+    loginJsResponse.headers.get("content-type"),
+    /javascript|ecmascript/i
+  );
+  assert.ok((await loginJsResponse.text()).length > 0);
 });
 
 test("POST /api/signup creates a user with a hashed password", async () => {

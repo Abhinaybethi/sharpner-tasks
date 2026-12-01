@@ -13,10 +13,14 @@ app.use(express.json({ limit: "10kb" }));
 // API routes are mounted before static files so /api/signup is handled by Express.
 app.use("/api", signupRoutes);
 
-// Both page routes render the same signup screen. Static middleware below
-// handles direct asset requests such as /css/signup.css and /js/signup.js.
+// Page routes. Static middleware below handles direct asset requests such as
+// /css/signup.css, /css/login.css, /js/signup.js and /js/login.js.
 app.get(["/", "/signup"], (request, response) => {
   response.sendFile(path.join(publicDirectory, "signup.html"));
+});
+
+app.get("/login", (request, response) => {
+  response.sendFile(path.join(publicDirectory, "login.html"));
 });
 
 app.use(express.static(publicDirectory));

@@ -1,0 +1,55 @@
+.login-card .card-heading {
+  margin-bottom: 1.6rem;
+}
+
+.login-card .field-hint {
+  color: var(--muted);
+}
+
+.auth-switch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  margin: 1.4rem 0 0;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.88rem;
+  text-align: center;
+}
+
+.secondary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.6rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--green-600);
+  border-radius: var(--radius-md);
+  background: var(--white);
+  color: var(--green-700);
+  font-size: 0.88rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.secondary-button:hover {
+  background: var(--green-50);
+}
+
+.secondary-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(23, 131, 79, 0.2);
+}
+
+@media (max-width: 480px) {
+  .auth-switch {
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+
+  .secondary-button {
+    width: 100%;
+  }
+}

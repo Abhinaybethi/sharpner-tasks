@@ -1,31 +1,36 @@
-# Expense Tracker — Signup Screen and Backend API
+# Expense Tracker — Signup/Login Frontend and Signup API
 
 ## Project overview
 
-This repository contains the first two modules of the Sharpener Expense Tracker application:
+This repository contains the first three modules of the Sharpener Expense Tracker application:
 
 1. An accessible, responsive signup screen built with HTML, CSS, and vanilla JavaScript.
 2. An Express signup API that validates input, hashes the password with bcrypt, and stores the user through Sequelize.
+3. A login screen that validates credentials, calls `POST /api/login`, shows loading/success/error states, and links new users to the signup page.
 
-The frontend collects a full name, email address, and password, then calls `POST /api/signup`. The API validates the request again on the server, rejects duplicate emails with `User already exists`, hashes the password before storage, and returns only public user fields.
+The login backend is intentionally **not implemented yet**; it belongs to the next assignment. The frontend already targets `/api/login` and handles a missing endpoint gracefully.
 
-Authentication, JWT, expense CRUD, payments, reports, and deployment are intentionally deferred to later assignments.
+Authentication tokens, JWT, expense CRUD, payments, reports, and deployment are deferred to later assignments.
 
 ## Assignment requirements
 
-- Accept name, email, and password from the frontend.
-- Call the backend API from the signup form.
-- Store the user in a database.
-- Validate input on both client and server.
-- Handle cases such as missing fields, invalid email, short password, malformed JSON, and duplicate users.
-- Show `User already exists` when the email is already registered.
-- Keep passwords out of browser storage, logs, responses, and source files.
+Current assignment:
+
+- Build the login page using JavaScript, HTML, and CSS.
+- Take the email/password object on submit and call the corresponding backend API.
+- Show a signup button at the bottom for new users.
+- Keep the design consistent with the reference mobile application.
 - Push the code to Git and report the commit ID.
+
+Earlier completed assignments:
+
+- Signup screen with client-side validation.
+- Signup API with duplicate-user handling and database storage.
 
 ## Reference review
 
 - The Google Play listing for **Day-to-day Expenses** was accessible and confirms the simple personal-finance direction of the application.
-- No new demo video URL was supplied with this assignment. The earlier Sharpener signup frontend embed was not viewable in this environment, so implementation follows the written requirements.
+- No demo video URL was supplied for this assignment, so implementation follows the written requirements and the existing project design.
 
 ## Technology stack
 
@@ -56,13 +61,17 @@ expense-tracker/
 │   └── validation.js
 ├── public/
 │   ├── signup.html
+│   ├── login.html
 │   ├── css/
-│   │   └── signup.css
+│   │   ├── signup.css
+│   │   └── login.css
 │   └── js/
-│       └── signup.js
+│       ├── signup.js
+│       └── login.js
 ├── tests/
 │   ├── app.test.js
-│   └── validation.test.js
+│   ├── validation.test.js
+│   └── login.test.js
 ├── .env.example
 ├── .gitignore
 ├── app.js
@@ -102,7 +111,7 @@ DB_USER=your_user
 DB_PASSWORD=your_password
 ```
 
-See `.env.example`. The app does not require a `.env` file; set variables in your shell or deployment platform. Never commit real credentials.
+See `.env.example`. Never commit real credentials.
 
 `sequelize.sync()` creates the `users` table automatically for development. Production should use reviewed migrations instead.
 
@@ -117,20 +126,26 @@ Open:
 ```text
 http://localhost:3000/
 http://localhost:3000/signup
+http://localhost:3000/login
 ```
 
-Override the port with `process.env.PORT`:
+Override the port with `process.env.PORT`.
 
-```powershell
-$env:PORT = 4000
-npm start
-```
+## Pages
+
+| Route | Purpose |
+|---|---|
+| `/` | Signup page |
+| `/signup` | Signup page |
+| `/login` | Login page |
+
+Both pages share the same branding and card styling. Each page links to the other using a bottom signup/login button.
 
 ## Signup API
 
 ### `POST /api/signup`
 
-Request body:
+Request:
 
 ```json
 {
@@ -153,26 +168,38 @@ Successful response — `201 Created`:
 }
 ```
 
-The password and password hash are never returned.
+Duplicate email — `409 Conflict`:
 
-Error responses:
-
-| Status | Response | Cause |
-|---|---|---|
-| `400` | `{ "message": "Validation failed", "errors": { ... } }` | Missing/invalid fields |
-| `400` | `{ "message": "Invalid JSON body." }` | Malformed JSON |
-| `409` | `{ "message": "User already exists" }` | Duplicate email |
-| `500` | `{ "message": "Unable to create account. Please try again." }` | Unexpected database/server error |
-
-Example using `curl`:
-
-```bash
-curl -X POST http://localhost:3000/api/signup ^
-  -H "Content-Type: application/json" ^
-  -d "{\"name\":\"Abhinay Bethi\",\"email\":\"abhinay@example.com\",\"password\":\"validpass123\"}"
+```json
+{ "message": "User already exists" }
 ```
 
-Postman can be used with the same method, URL, header, and JSON body.
+Other responses: `400` for validation or malformed JSON, `500` for unexpected errors.
+
+## Login API contract (frontend ready, backend pending)
+
+### `POST /api/login`
+
+The login page sends:
+
+```json
+{
+  "email": "abhinay@example.com",
+  "password": "validpass123"
+}
+```
+
+Expected future responses:
+
+| Status | Frontend behavior |
+|---|---|
+| `200` | Shows “Login request accepted…” |
+| `400` | Displays field errors returned by the API |
+| `401` | Shows “Invalid email or password.” |
+| `404` | Shows “Login service is not available yet.” |
+| Network failure | Shows “Unable to reach the server. Please try again.” |
+
+No backend login route is implemented in this assignment.
 
 ## Testing
 
@@ -180,48 +207,51 @@ Postman can be used with the same method, URL, header, and JSON body.
 npm test
 ```
 
-The suite uses an isolated in-memory SQLite database and currently has **14 passing tests**. It checks:
+The suite uses an isolated in-memory SQLite database and currently has **19 passing tests**. It checks:
 
-- Page routes and static assets.
-- Successful signup and bcrypt hash storage.
-- Duplicate email handling, including case differences.
-- Missing fields, invalid email, short password, and malformed JSON.
-- No password or hash in the API response.
-- Frontend validation helpers and absence of browser storage/console logging.
+- Page routes and static assets, including the login page.
+- Signup API success, bcrypt hash storage, duplicate handling, validation, and malformed JSON.
+- Login page validation helpers and the `/api/login` request contract in source.
+- No browser storage or console logging in client scripts.
 
 ### Additional verification performed
 
-- Browser submission created a user and returned `201`.
-- Re-submitting the same email returned `409` and displayed `User already exists` in both the status region and the email field error.
-- A direct database check confirmed the stored value was a bcrypt hash, not plaintext, and matched the submitted password.
-- Browser console had no application JavaScript errors. The only console entry was the intentional browser network log for the `409` duplicate test.
+- Browser loaded `/login` with CSS and JS assets and no console errors.
+- Empty form, invalid email, and short password showed correct inline errors.
+- Password toggle switched `password ↔ text` and updated `aria-pressed`/labels correctly.
+- Tab order: email → password → show/hide button → Log in → Sign up.
+- The Sign up button navigated to `/signup`, which links back to `/login`.
+- With a stubbed successful API response, the form sent `POST /api/login` with `Content-Type: application/json` and showed the success state.
+- With a stubbed `401`, it showed `Invalid email or password.`
+- With the real not-yet-implemented endpoint, it showed `Login service is not available yet.` after receiving `404`.
 - `localStorage`, `sessionStorage`, and cookies remained empty.
-- Server log contained only startup output; no form data or passwords were logged.
+- Responsive check at 390px: mobile media query active, signup button full width, no horizontal overflow.
 - Lighthouse: Accessibility 100, Best Practices 100, SEO 100, no failures.
 - `npm audit --omit=dev`: 0 vulnerabilities.
 
 ### Limitations
 
-- The MySQL service was available locally, but no usable credentials were provided in this environment. Local verification therefore used SQLite; MySQL connection is configured and ready through environment variables.
+- The login backend does not exist yet; only the frontend and API contract are delivered.
+- No demo video URL was provided with this assignment.
 - Screenshots were not captured because the available browser reported that its window was not visible. No image files are claimed.
-- Postman was optional; equivalent HTTP requests were verified through automated tests and the browser.
+- MySQL was not exercised locally because credentials were unavailable; MySQL configuration is implemented through environment variables.
 
 ## Current functionality
 
-- Responsive green-and-white signup page with accessible labels and keyboard navigation.
-- Client-side validation before the API call.
-- Show/hide password control.
-- `fetch()` call to `POST /api/signup` with loading, success, duplicate, and network-error states.
-- Server-side validation independent of the browser.
-- Sequelize `User` model with unique, normalized email.
-- bcrypt password hashing with 12 salt rounds.
-- Public-only user responses.
+- Responsive green-and-white signup and login pages.
+- Accessible labels, inline errors, live status regions, and keyboard navigation.
+- Show/hide password controls on both pages.
+- Signup form calls `POST /api/signup`.
+- Login form calls `POST /api/login`.
+- Cross-links between login and signup pages.
+- Server-side signup validation with Sequelize, unique email, and bcrypt hashing.
+- Public-only signup responses; no password or hash returned.
 - Environment-driven SQLite/MySQL configuration.
 
 ## Future development roadmap
 
-1. Login API and password verification.
-2. JWT issuance and protected routes.
+1. Implement the login API with bcrypt password comparison.
+2. Issue JWT tokens and add protected routes.
 3. Expense create/read/update/delete APIs.
 4. Expense categories and monthly reports.
 5. Premium membership flags.
@@ -231,14 +261,13 @@ The suite uses an isolated in-memory SQLite database and currently has **14 pass
 
 ## Key concepts for interviews
 
-- **Two-layer validation:** the browser gives fast feedback, but the server must validate again because clients can be bypassed.
-- **Sequelize model:** describes the `users` table and enforces constraints such as unique email.
-- **bcrypt hashing:** stores a salted one-way hash instead of the original password.
-- **Unique constraint:** protects against duplicate emails and catches race conditions even if two requests arrive together.
-- **HTTP status codes:** `201` for creation, `400` for bad input, `409` for conflict, `500` for unexpected failures.
-- **`express.json()`:** parses JSON request bodies; its parse errors are handled with a clear `400` response.
-- **Environment configuration:** database settings come from `process.env`, keeping secrets out of source code.
-- **Safe logging and responses:** error handlers log only error types and responses exclude credentials.
+- **Form object creation:** the login handler builds `{ email, password }` and sends it as JSON.
+- **`fetch()` with `async/await`:** the UI waits for the API response while showing a loading state.
+- **Progressive integration:** the frontend targets an endpoint that will be implemented next, and handles `404` gracefully.
+- **Two-layer validation:** browser feedback improves UX; the backend must validate again for security.
+- **Accessibility:** labels, `aria-invalid`, live regions, visible focus, and natural tab order support keyboard and screen-reader users.
+- **Reusable CSS:** the login page loads the shared signup stylesheet plus a small login-specific stylesheet.
+- **No credential persistence:** credentials stay in memory only during the request.
 
 ## License
 
