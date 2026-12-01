@@ -190,9 +190,9 @@ function initializeLoginForm() {
 
         let message = result.message || "Unable to log in. Please try again.";
 
-        if (response.status === 401) {
-          message = "Invalid email or password.";
-        } else if (response.status === 404) {
+        // A 404 from Express means the API route has not been deployed yet.
+        // A 404 with "User not found" is a real login result from the backend.
+        if (response.status === 404 && message === "Route not found") {
           message = "Login service is not available yet.";
         }
 
@@ -204,7 +204,7 @@ function initializeLoginForm() {
       form.reset();
       clearFieldErrors();
       setStatus(
-        "Login request accepted. Your expense dashboard will be added in a future module.",
+        result.message || "Login request accepted.",
         "success"
       );
       status.focus();

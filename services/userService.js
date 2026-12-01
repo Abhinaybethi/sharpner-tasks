@@ -15,4 +15,8 @@ async function createUser({ name, email, password }) {
   return User.create({ name, email, passwordHash });
 }
 
-module.exports = { findUserByEmail, createUser };
+async function verifyPassword(password, passwordHash) {
+  return bcrypt.compare(password, passwordHash);
+}
+
+module.exports = { findUserByEmail, createUser, verifyPassword };

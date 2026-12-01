@@ -2,13 +2,24 @@
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function normalizeEmail(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function validateEmailValue(email, errors) {
+  if (!email) {
+    errors.email = "Email is required.";
+  } else if (!EMAIL_PATTERN.test(email)) {
+    errors.email = "Enter a valid email address.";
+  } else if (email.length > 255) {
+    errors.email = "Email must be at most 255 characters.";
+  }
+}
+
 function validateSignupInput(body = {}) {
   const values = {
     name: typeof body.name === "string" ? body.name.trim() : "",
-    email:
-      typeof body.email === "string"
-        ? body.email.trim().toLowerCase()
-        : "",
+    email: normalizeEmail(body.email),
     password: typeof body.password === "string" ? body.password : "",
   };
 
@@ -20,13 +31,7 @@ function validateSignupInput(body = {}) {
     errors.name = "Name must be at most 100 characters.";
   }
 
-  if (!values.email) {
-    errors.email = "Email is required.";
-  } else if (!EMAIL_PATTERN.test(values.email)) {
-    errors.email = "Enter a valid email address.";
-  } else if (values.email.length > 255) {
-    errors.email = "Email must be at most 255 characters.";
-  }
+  validateEmailValue(values.email, errors);
 
   if (!values.password) {
     errors.password = "Password is required.";
@@ -37,4 +42,21 @@ function validateSignupInput(body = {}) {
   return { values, errors };
 }
 
-module.exports = { validateSignupInput };
+function validateLoginInput(body = {}) {
+  const values = {
+    email: normalizeEmail(body.email),
+    password: typeof body.password === "string" ? body.password : "",
+  };
+
+  const errors = {};
+
+  validateEmailValue(values.email, errors);
+
+  if (!values.password) {
+    errors.password = "Password is required.";
+  }
+
+  return { values, errors };
+}
+
+module.exports = { validateSignupInput, validateLoginInput };

@@ -28,6 +28,14 @@ function postSignup(body, rawBody) {
   });
 }
 
+function postLogin(body) {
+  return fetch(`${baseUrl}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 before(async () => {
   await initializeDatabase();
   server = app.listen(0, "127.0.0.1");
@@ -185,4 +193,70 @@ test("POST /api/signup rejects malformed JSON", async () => {
 
   assert.equal(response.status, 400);
   assert.equal(body.message, "Invalid JSON body.");
+});
+
+test("POST /api/login returns 200 when email and password match", async () => {
+  const email = makeEmail();
+  const password = "loginpass123";
+
+  const signup = await postSignup({
+    name: "Login User",
+    email,
+    password,
+  });
+  assert.equal(signup.status, 201);
+
+  const response = await postLogin({
+    email: email.toUpperCase(),
+    password,
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.message, "User login sucessful");
+  assert.deepEqual(Object.keys(body.user).sort(), ["email", "id", "name"]);
+  assert.equal(body.user.email, email);
+  assert.ok(!JSON.stringify(body).includes(password));
+});
+
+test("POST /api/login returns 401 when password is wrong", async () => {
+  const email = makeEmail();
+
+  await postSignup({ name: "Wrong Pass User", email, password: "correctpass123" });
+
+  const response = await postLogin({ email, password: "wrongpass123" });
+  const body = await response.json();
+
+  assert.equal(response.status, 401);
+  assert.equal(body.message, "User not authorized");
+});
+
+test("POST /api/login returns 404 when user does not exist", async () => {
+  const response = await postLogin({
+    email: makeEmail(),
+    password: "anypassword123",
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 404);
+  assert.equal(body.message, "User not found");
+});
+
+test("POST /api/login validates required fields and email format", async () => {
+  const missing = await postLogin({});
+  const missingBody = await missing.json();
+
+  assert.equal(missing.status, 400);
+  assert.equal(missingBody.message, "Validation failed");
+  assert.equal(missingBody.errors.email, "Email is required.");
+  assert.equal(missingBody.errors.password, "Password is required.");
+
+  const invalid = await postLogin({
+    email: "bad-email",
+    password: "longenough123",
+  });
+  const invalidBody = await invalid.json();
+
+  assert.equal(invalid.status, 400);
+  assert.equal(invalidBody.errors.email, "Enter a valid email address.");
 });

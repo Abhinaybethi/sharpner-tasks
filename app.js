@@ -3,6 +3,7 @@
 const express = require("express");
 const path = require("path");
 const signupRoutes = require("./routes/signup");
+const loginRoutes = require("./routes/login");
 const { initializeDatabase } = require("./config/database");
 
 const app = express();
@@ -10,8 +11,9 @@ const publicDirectory = path.join(__dirname, "public");
 
 app.use(express.json({ limit: "10kb" }));
 
-// API routes are mounted before static files so /api/signup is handled by Express.
+// API routes are mounted before static files so /api/* is handled by Express.
 app.use("/api", signupRoutes);
+app.use("/api", loginRoutes);
 
 // Page routes. Static middleware below handles direct asset requests such as
 // /css/signup.css, /css/login.css, /js/signup.js and /js/login.js.
