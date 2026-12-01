@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Create your Expense Tracker account draft and start organizing your spending."
+    />
+    <title>Sign Up | Expense Tracker</title>
+    <link rel="stylesheet" href="/css/signup.css" />
+    <script src="/js/signup.js" defer></script>
+  </head>
+  <body>
+    <main class="page-shell">
+      <header class="brand" aria-label="Expense Tracker">
+        <span class="brand-mark" aria-hidden="true">₹</span>
+        <span class="brand-name">Expense Tracker</span>
+      </header>
+
+      <section class="signup-card" aria-labelledby="signup-title">
+        <div class="card-heading">
+          <h1 id="signup-title">Create your account</h1>
+          <p class="card-subtitle">
+            A simple place to keep your everyday expenses organized.
+          </p>
+        </div>
+
+        <form id="signup-form" novalidate>
+          <div class="field">
+            <label for="full-name">Full name</label>
+            <input
+              type="text"
+              id="full-name"
+              name="name"
+              autocomplete="name"
+              placeholder="e.g. Abhinay Bethi"
+              required
+              aria-describedby="name-error"
+              aria-invalid="false"
+            />
+            <p class="field-error" id="name-error" aria-live="polite"></p>
+          </div>
+
+          <div class="field">
+            <label for="email">Email address</label>
+            <input
+              type="email"
+              id="email"
+              name="email"
+              inputmode="email"
+              autocomplete="email"
+              placeholder="you@example.com"
+              required
+              aria-describedby="email-error"
+              aria-invalid="false"
+            />
+            <p class="field-error" id="email-error" aria-live="polite"></p>
+          </div>
+
+          <div class="field">
+            <label for="password">Password</label>
+            <div class="password-row">
+              <input
+                type="password"
+                id="password"
+                name="password"
+                autocomplete="new-password"
+                placeholder="At least 8 characters"
+                minlength="8"
+                required
+                aria-describedby="password-hint password-error"
+                aria-invalid="false"
+              />
+              <button
+                type="button"
+                class="password-toggle"
+                id="password-toggle"
+                aria-controls="password"
+                aria-label="Show password"
+                aria-pressed="false"
+              >
+                Show
+              </button>
+            </div>
+            <p class="field-hint" id="password-hint">Use at least 8 characters.</p>
+            <p class="field-error" id="password-error" aria-live="polite"></p>
+          </div>
+
+          <button type="submit" class="submit-button" id="signup-submit">
+            <span id="submit-label">Create account</span>
+          </button>
+
+          <p
+            class="form-status"
+            id="form-status"
+            role="status"
+            aria-live="polite"
+            tabindex="-1"
+            hidden
+          ></p>
+
+          <p class="demo-note">
+            Demo only: validation does not create an actual account.
+          </p>
+        </form>
+
+        <noscript>
+          <p class="noscript-note">
+            JavaScript is required for form validation. Please enable it to continue.
+          </p>
+        </noscript>
+      </section>
+
+      <p class="page-footer">Simple tracking. Clear decisions.</p>
+    </main>
+  </body>
+</html>
