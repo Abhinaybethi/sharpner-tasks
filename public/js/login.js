@@ -196,11 +196,9 @@ function initializeLoginForm() {
 
       form.reset();
       clearFieldErrors();
-      setStatus(
-        result.message || "Login request accepted.",
-        "success"
-      );
-      status.focus();
+
+      // Successful login: redirect to the expense dashboard.
+      window.location.href = "/expense/dashboard";
     } catch {
       setStatus("Unable to reach the server. Please try again.", "error");
       status.focus();

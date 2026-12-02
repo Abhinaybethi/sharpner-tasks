@@ -1,7 +1,9 @@
 "use strict";
 
 const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
 const { Sequelize } = require("sequelize");
+const { generateCsrfToken } = require("../middleware/csrf");
 const User = require("../models/user");
 
 const SALT_ROUNDS = 10;
@@ -15,10 +17,40 @@ function toPublicUser(user) {
   };
 }
 
+function setAuthCookies(response, user) {
+  const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, {
+    expiresIn: process.env.JWT_EXPIRES_IN || "7d",
+  });
+
+  const csrfToken = generateCsrfToken();
+
+  const isSecure = process.env.NODE_ENV === "production";
+
+  response.cookie("token", token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isSecure,
+    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+    path: "/",
+  });
+
+  response.cookie("csrf_token", csrfToken, {
+    httpOnly: false,
+    sameSite: "lax",
+    secure: isSecure,
+    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+    path: "/",
+  });
+}
+
+function clearAuthCookies(response) {
+  response.clearCookie("token", { path: "/" });
+  response.clearCookie("csrf_token", { path: "/" });
+}
+
 async function signup(request, response) {
   const { name, email, password } = request.body || {};
 
-  // Validate required fields
   if (!name || typeof name !== "string") {
     return response.status(400).json({ message: "Name is required." });
   }
@@ -52,7 +84,6 @@ async function signup(request, response) {
     return response.status(400).json({ message: "Password must be at least 8 characters." });
   }
 
-  // bcrypt has a 72-byte input limit
   const passwordBytes = Buffer.byteLength(password, "utf8");
   if (passwordBytes > BCRYPT_MAX_PASSWORD_BYTES) {
     return response.status(400).json({ message: "Password is too long." });
@@ -82,7 +113,6 @@ async function signup(request, response) {
       return response.status(409).json({ message: "Email already registered" });
     }
 
-    // Log only the error type: request bodies may contain sensitive data.
     console.error("Signup request failed:", error.name);
     return response.status(500).json({ message: "Unexpected server error." });
   }
@@ -108,7 +138,6 @@ async function login(request, response) {
   try {
     const user = await User.findOne({ where: { email: normalizedEmail } });
 
-    // Generic failure message: do not reveal whether the account exists.
     if (!user) {
       return response.status(401).json({ message: "Invalid email or password." });
     }
@@ -119,15 +148,21 @@ async function login(request, response) {
       return response.status(401).json({ message: "Invalid email or password." });
     }
 
+    setAuthCookies(response, user);
+
     return response.status(200).json({
-      message: "User login sucessful",
+      message: "Login successful",
       user: toPublicUser(user),
     });
   } catch (error) {
-    // Log only the error type: request bodies may contain sensitive data.
     console.error("Login request failed:", error.name);
     return response.status(500).json({ message: "Unexpected server error." });
   }
 }
 
-module.exports = { signup, login };
+async function logout(request, response) {
+  clearAuthCookies(response);
+  return response.status(200).json({ message: "Logged out successfully." });
+}
+
+module.exports = { signup, login, logout };

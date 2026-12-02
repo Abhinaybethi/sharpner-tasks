@@ -18,6 +18,12 @@ const sequelize = new Sequelize(
 
 async function initializeDatabase() {
   await sequelize.authenticate();
+
+  // Import models here to avoid circular dependencies.
+  // This establishes Sequelize associations (User.hasMany(Expense), etc.).
+  require("./models/user");
+  require("./models/expense");
+
   await sequelize.sync();
 }
 
