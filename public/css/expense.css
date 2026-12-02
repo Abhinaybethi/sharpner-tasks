@@ -213,6 +213,7 @@
 }
 
 .panel {
+  min-width: 0;
   padding: 1.75rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -446,7 +447,7 @@ td.delete-cell {
   }
 
   .dashboard-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
