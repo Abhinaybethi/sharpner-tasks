@@ -13,98 +13,162 @@
     <script src="/js/login.js" defer></script>
   </head>
   <body>
-    <main class="page-shell">
-      <header class="brand" aria-label="Expense Tracker">
-        <span class="brand-mark" aria-hidden="true">₹</span>
-        <span class="brand-name">Expense Tracker</span>
-      </header>
+    <main class="auth-shell auth-shell--login">
+      <aside class="auth-aside" aria-label="Why use Expense Tracker">
+        <a class="brand" href="/login" aria-label="Expense Tracker">
+          <span class="brand-mark" aria-hidden="true">₹</span>
+          <span class="brand-name">Expense Tracker</span>
+        </a>
 
-      <section class="signup-card login-card" aria-labelledby="login-title">
-        <div class="card-heading">
-          <h1 id="login-title">Welcome back</h1>
-          <p class="card-subtitle">
-            Sign in to continue tracking your everyday expenses.
+        <div class="auth-aside__body">
+          <p class="eyebrow eyebrow--light">Welcome back</p>
+          <h2 class="auth-aside__title">Clarity for every rupee.</h2>
+          <p class="auth-aside__copy">
+            Sign in to pick up where you left off and keep your spending
+            picture up to date.
           </p>
+
+          <ul class="auth-points">
+            <li>
+              <span class="auth-point-icon" aria-hidden="true">✓</span>
+              <span>Your expenses, exactly as you left them.</span>
+            </li>
+            <li>
+              <span class="auth-point-icon" aria-hidden="true">✓</span>
+              <span>Secure sign-in with a protected session.</span>
+            </li>
+            <li>
+              <span class="auth-point-icon" aria-hidden="true">✓</span>
+              <span>Add or remove entries in seconds.</span>
+            </li>
+          </ul>
         </div>
 
-        <form id="login-form" novalidate>
-          <div class="field">
-            <label for="login-email">Email address</label>
-            <input
-              type="email"
-              id="login-email"
-              name="email"
-              inputmode="email"
-              autocomplete="email"
-              placeholder="you@example.com"
-              required
-              aria-describedby="login-email-error"
-              aria-invalid="false"
-            />
-            <p class="field-error" id="login-email-error" aria-live="polite"></p>
+        <div class="preview-card" aria-hidden="true">
+          <div class="preview-card__header">
+            <span>This month</span>
+            <span class="preview-badge">On track</span>
+          </div>
+          <p class="preview-total">₹18,450<small>.00</small></p>
+          <div class="preview-chart">
+            <span class="bar-1"></span>
+            <span class="bar-2"></span>
+            <span class="bar-3"></span>
+            <span class="bar-4"></span>
+            <span class="bar-5"></span>
+            <span class="bar-6"></span>
+            <span class="bar-7"></span>
+          </div>
+          <div class="preview-meta">
+            <span class="preview-trend">+8.2% vs last month</span>
+            <span>12 transactions</span>
+          </div>
+        </div>
+
+        <p class="auth-aside__foot">
+          Private by design. Your data stays yours.
+        </p>
+      </aside>
+
+      <section class="auth-main">
+        <div class="auth-panel login-card">
+          <a class="brand brand--compact" href="/login" aria-label="Expense Tracker">
+            <span class="brand-mark" aria-hidden="true">₹</span>
+            <span class="brand-name">Expense Tracker</span>
+          </a>
+
+          <div class="card-heading">
+            <p class="eyebrow">Account access</p>
+            <h1 id="login-title">Welcome back</h1>
+            <p class="card-subtitle">
+              Sign in to continue tracking your everyday expenses.
+            </p>
           </div>
 
-          <div class="field">
-            <label for="login-password">Password</label>
-            <div class="password-row">
+          <form id="login-form" novalidate>
+            <div class="field">
+              <label for="login-email">Email address</label>
               <input
-                type="password"
-                id="login-password"
-                name="password"
-                autocomplete="current-password"
-                placeholder="Enter your password"
+                type="email"
+                id="login-email"
+                name="email"
+                inputmode="email"
+                autocomplete="email"
+                placeholder="you@example.com"
                 required
-                aria-describedby="login-password-hint login-password-error"
+                aria-describedby="login-email-error"
                 aria-invalid="false"
               />
-              <button
-                type="button"
-                class="password-toggle"
-                id="login-password-toggle"
-                aria-controls="login-password"
-                aria-label="Show password"
-                aria-pressed="false"
-              >
-                Show
-              </button>
+              <p
+                class="field-error"
+                id="login-email-error"
+                aria-live="polite"
+              ></p>
             </div>
-            <p class="field-hint" id="login-password-hint">
-              Use the password from your signup.
-            </p>
+
+            <div class="field">
+              <label for="login-password">Password</label>
+              <div class="password-row">
+                <input
+                  type="password"
+                  id="login-password"
+                  name="password"
+                  autocomplete="current-password"
+                  placeholder="Enter your password"
+                  required
+                  aria-describedby="login-password-hint login-password-error"
+                  aria-invalid="false"
+                />
+                <button
+                  type="button"
+                  class="password-toggle"
+                  id="login-password-toggle"
+                  aria-controls="login-password"
+                  aria-label="Show password"
+                  aria-pressed="false"
+                >
+                  Show
+                </button>
+              </div>
+              <p class="field-hint" id="login-password-hint">
+                Use the password from your signup.
+              </p>
+              <p
+                class="field-error"
+                id="login-password-error"
+                aria-live="polite"
+              ></p>
+            </div>
+
+            <button type="submit" class="submit-button" id="login-submit">
+              <span id="login-submit-label">Log in</span>
+            </button>
+
             <p
-              class="field-error"
-              id="login-password-error"
+              class="form-status"
+              id="login-status"
+              role="status"
               aria-live="polite"
+              tabindex="-1"
+              hidden
             ></p>
-          </div>
+          </form>
 
-          <button type="submit" class="submit-button" id="login-submit">
-            <span id="login-submit-label">Log in</span>
-          </button>
-
-          <p
-            class="form-status"
-            id="login-status"
-            role="status"
-            aria-live="polite"
-            tabindex="-1"
-            hidden
-          ></p>
-        </form>
-
-        <p class="auth-switch">
-          New to Expense Tracker?
-          <a class="secondary-button" href="/signup">Sign up</a>
-        </p>
-
-        <noscript>
-          <p class="noscript-note">
-            JavaScript is required for form validation. Please enable it to continue.
+          <p class="auth-switch">
+            <span>New to Expense Tracker?</span>
+            <a class="secondary-button" href="/signup">Sign up</a>
           </p>
-        </noscript>
-      </section>
 
-      <p class="page-footer">Simple tracking. Clear decisions.</p>
+          <noscript>
+            <p class="noscript-note">
+              JavaScript is required for form validation. Please enable it to
+              continue.
+            </p>
+          </noscript>
+
+          <p class="page-footer">Simple tracking. Clear decisions.</p>
+        </div>
+      </section>
     </main>
   </body>
 </html>

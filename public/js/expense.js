@@ -36,6 +36,7 @@ const categorySelect = byId("expense-category");
 const submitButton = byId("expense-submit");
 const submitLabel = byId("expense-submit-label");
 const status = byId("expense-status");
+const expenseTable = byId("expense-table");
 const tableBody = byId("expense-table-body");
 const emptyState = byId("empty-state");
 const totalAmountEl = byId("total-amount");
@@ -207,6 +208,10 @@ function renderExpenseTable(currentExpenses) {
     tableBody.hidden = false;
     const rows = expenses.map(renderExpense);
     tableBody.append(...rows);
+  }
+
+  if (expenseTable) {
+    expenseTable.classList.toggle("is-empty", expenses.length === 0);
   }
 
   updateSummary(expenses);

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="Create your Expense Tracker account draft and start organizing your spending."
+      content="Create your Expense Tracker account and start organizing your spending."
     />
     <title>Sign Up | Expense Tracker</title>
     <link rel="stylesheet" href="/css/signup.css" />
@@ -13,112 +13,174 @@
     <script src="/js/signup.js" defer></script>
   </head>
   <body>
-    <main class="page-shell">
-      <header class="brand" aria-label="Expense Tracker">
-        <span class="brand-mark" aria-hidden="true">₹</span>
-        <span class="brand-name">Expense Tracker</span>
-      </header>
+    <main class="auth-shell">
+      <aside class="auth-aside" aria-label="Why use Expense Tracker">
+        <a class="brand" href="/signup" aria-label="Expense Tracker">
+          <span class="brand-mark" aria-hidden="true">₹</span>
+          <span class="brand-name">Expense Tracker</span>
+        </a>
 
-      <section class="signup-card" aria-labelledby="signup-title">
-        <div class="card-heading">
-          <h1 id="signup-title">Create your account</h1>
-          <p class="card-subtitle">
-            A simple place to keep your everyday expenses organized.
+        <div class="auth-aside__body">
+          <p class="eyebrow eyebrow--light">Personal finance, simplified</p>
+          <h2 class="auth-aside__title">Every rupee,<br />accounted for.</h2>
+          <p class="auth-aside__copy">
+            Track daily spending, spot patterns, and stay in control — all in
+            one calm, focused workspace.
           </p>
+
+          <ul class="auth-points">
+            <li>
+              <span class="auth-point-icon" aria-hidden="true">✓</span>
+              <span>See your total spending update in real time.</span>
+            </li>
+            <li>
+              <span class="auth-point-icon" aria-hidden="true">✓</span>
+              <span>Organise every purchase with clear categories.</span>
+            </li>
+            <li>
+              <span class="auth-point-icon" aria-hidden="true">✓</span>
+              <span>Private by design — your account, your data.</span>
+            </li>
+          </ul>
         </div>
 
-        <form id="signup-form" novalidate>
-          <div class="field">
-            <label for="full-name">Full name</label>
-            <input
-              type="text"
-              id="full-name"
-              name="name"
-              autocomplete="name"
-              placeholder="e.g. Abhinay Bethi"
-              required
-              aria-describedby="name-error"
-              aria-invalid="false"
-            />
-            <p class="field-error" id="name-error" aria-live="polite"></p>
+        <div class="preview-card" aria-hidden="true">
+          <div class="preview-card__header">
+            <span>This month</span>
+            <span class="preview-badge">On track</span>
+          </div>
+          <p class="preview-total">₹18,450<small>.00</small></p>
+          <div class="preview-chart">
+            <span class="bar-1"></span>
+            <span class="bar-2"></span>
+            <span class="bar-3"></span>
+            <span class="bar-4"></span>
+            <span class="bar-5"></span>
+            <span class="bar-6"></span>
+            <span class="bar-7"></span>
+          </div>
+          <div class="preview-meta">
+            <span class="preview-trend">+8.2% vs last month</span>
+            <span>12 transactions</span>
+          </div>
+        </div>
+
+        <p class="auth-aside__foot">
+          Private by design. Your data stays yours.
+        </p>
+      </aside>
+
+      <section class="auth-main">
+        <div class="auth-panel">
+          <a class="brand brand--compact" href="/signup" aria-label="Expense Tracker">
+            <span class="brand-mark" aria-hidden="true">₹</span>
+            <span class="brand-name">Expense Tracker</span>
+          </a>
+
+          <div class="card-heading">
+            <p class="eyebrow">Get started</p>
+            <h1 id="signup-title">Create your account</h1>
+            <p class="card-subtitle">
+              A simple place to keep your everyday expenses organized.
+            </p>
           </div>
 
-          <div class="field">
-            <label for="email">Email address</label>
-            <input
-              type="email"
-              id="email"
-              name="email"
-              inputmode="email"
-              autocomplete="email"
-              placeholder="you@example.com"
-              required
-              aria-describedby="email-error"
-              aria-invalid="false"
-            />
-            <p class="field-error" id="email-error" aria-live="polite"></p>
-          </div>
-
-          <div class="field">
-            <label for="password">Password</label>
-            <div class="password-row">
+          <form id="signup-form" novalidate>
+            <div class="field">
+              <label for="full-name">Full name</label>
               <input
-                type="password"
-                id="password"
-                name="password"
-                autocomplete="new-password"
-                placeholder="At least 8 characters"
-                minlength="8"
+                type="text"
+                id="full-name"
+                name="name"
+                autocomplete="name"
+                placeholder="e.g. Abhinay Bethi"
                 required
-                aria-describedby="password-hint password-error"
+                aria-describedby="name-error"
                 aria-invalid="false"
               />
-              <button
-                type="button"
-                class="password-toggle"
-                id="password-toggle"
-                aria-controls="password"
-                aria-label="Show password"
-                aria-pressed="false"
-              >
-                Show
-              </button>
+              <p class="field-error" id="name-error" aria-live="polite"></p>
             </div>
-            <p class="field-hint" id="password-hint">Use at least 8 characters.</p>
-            <p class="field-error" id="password-error" aria-live="polite"></p>
-          </div>
 
-          <button type="submit" class="submit-button" id="signup-submit">
-            <span id="submit-label">Create account</span>
-          </button>
+            <div class="field">
+              <label for="email">Email address</label>
+              <input
+                type="email"
+                id="email"
+                name="email"
+                inputmode="email"
+                autocomplete="email"
+                placeholder="you@example.com"
+                required
+                aria-describedby="email-error"
+                aria-invalid="false"
+              />
+              <p class="field-error" id="email-error" aria-live="polite"></p>
+            </div>
 
-          <p
-            class="form-status"
-            id="form-status"
-            role="status"
-            aria-live="polite"
-            tabindex="-1"
-            hidden
-          ></p>
+            <div class="field">
+              <label for="password">Password</label>
+              <div class="password-row">
+                <input
+                  type="password"
+                  id="password"
+                  name="password"
+                  autocomplete="new-password"
+                  placeholder="At least 8 characters"
+                  minlength="8"
+                  required
+                  aria-describedby="password-hint password-error"
+                  aria-invalid="false"
+                />
+                <button
+                  type="button"
+                  class="password-toggle"
+                  id="password-toggle"
+                  aria-controls="password"
+                  aria-label="Show password"
+                  aria-pressed="false"
+                >
+                  Show
+                </button>
+              </div>
+              <p class="field-hint" id="password-hint">
+                Use at least 8 characters.
+              </p>
+              <p class="field-error" id="password-error" aria-live="polite"></p>
+            </div>
 
-          <p class="demo-note">
-            Your password is hashed before it is stored.
+            <button type="submit" class="submit-button" id="signup-submit">
+              <span id="submit-label">Create account</span>
+            </button>
+
+            <p
+              class="form-status"
+              id="form-status"
+              role="status"
+              aria-live="polite"
+              tabindex="-1"
+              hidden
+            ></p>
+
+            <p class="demo-note">
+              Your password is hashed before it is stored.
+            </p>
+          </form>
+
+          <p class="auth-switch">
+            <span>Already have an account?</span>
+            <a class="secondary-button" href="/login">Log in</a>
           </p>
-        </form>
 
-        <p class="auth-switch">
-          Already have an account?
-          <a class="secondary-button" href="/login">Log in</a>
-        </p>
+          <noscript>
+            <p class="noscript-note">
+              JavaScript is required for form validation. Please enable it to
+              continue.
+            </p>
+          </noscript>
 
-        <noscript>
-          <p class="noscript-note">
-            JavaScript is required for form validation. Please enable it to continue.
-          </p>
-        </noscript>
+          <p class="page-footer">Simple tracking. Clear decisions.</p>
+        </div>
       </section>
-
-      <p class="page-footer">Simple tracking. Clear decisions.</p>
     </main>
   </body>
 </html>

@@ -9,126 +9,169 @@
     <link rel="stylesheet" href="/css/expense.css" />
     <script src="/js/expense.js" defer></script>
   </head>
-  <body>
-    <main class="page-shell">
-      <header class="brand dashboard-header" aria-label="Expense Tracker">
-        <span class="brand-mark" aria-hidden="true">₹</span>
-        <span class="brand-name">Expense Tracker</span>
+  <body class="dashboard-body">
+    <div class="app-shell">
+      <header class="app-bar" aria-label="Expense Tracker">
+        <a class="brand" href="/expense/dashboard" aria-label="Expense Tracker dashboard">
+          <span class="brand-mark" aria-hidden="true">₹</span>
+          <span class="brand-name">Expense Tracker</span>
+        </a>
+
         <div class="dashboard-actions">
-          <span class="user-greeting" id="user-greeting">Welcome, <span id="user-name">User</span></span>
-          <button class="logout-button" id="logout-button" type="button">Logout</button>
+          <span class="user-greeting" id="user-greeting"
+            >Welcome back, <span id="user-name">User</span></span
+          >
+          <button class="logout-button" id="logout-button" type="button">
+            Logout
+          </button>
         </div>
       </header>
 
-      <section class="expense-card" aria-labelledby="expense-title">
-        <div class="card-heading">
-          <h1 id="expense-title">Your Expenses</h1>
-          <p class="card-subtitle">
-            Track your everyday spending in Indian rupees.
-          </p>
+      <main class="dashboard-main">
+        <section class="dashboard-overview" aria-labelledby="expense-title">
+          <div class="overview-copy">
+            <p class="eyebrow">Overview</p>
+            <h1 id="expense-title">Your Expenses</h1>
+            <p class="overview-subtitle">
+              Track your everyday spending in Indian rupees.
+            </p>
+          </div>
+
+          <div class="summary">
+            <article class="summary-item summary-item--primary">
+              <p class="summary-label">Total spent</p>
+              <p class="summary-value" id="total-amount">₹0.00</p>
+              <span class="summary-meta">All recorded expenses</span>
+            </article>
+            <article class="summary-item">
+              <p class="summary-label">Transactions</p>
+              <p class="summary-value" id="transaction-count">0</p>
+              <span class="summary-meta">Entries in your ledger</span>
+            </article>
+          </div>
+        </section>
+
+        <div class="dashboard-grid">
+          <section class="panel panel--form" aria-labelledby="add-expense-title">
+            <div class="panel-heading">
+              <p class="eyebrow">Quick entry</p>
+              <h2 id="add-expense-title">Add an expense</h2>
+              <p class="panel-subtitle">
+                Record a purchase in a few seconds.
+              </p>
+            </div>
+
+            <form id="expense-form" novalidate>
+              <div class="field">
+                <label for="expense-amount">Amount spent (₹)</label>
+                <input
+                  type="text"
+                  id="expense-amount"
+                  name="amount"
+                  inputmode="decimal"
+                  placeholder="e.g. 250.00"
+                  required
+                  aria-describedby="amount-error"
+                  aria-invalid="false"
+                />
+                <p class="field-error" id="amount-error" aria-live="polite"></p>
+              </div>
+
+              <div class="field">
+                <label for="expense-description">Description</label>
+                <input
+                  type="text"
+                  id="expense-description"
+                  name="description"
+                  placeholder="e.g. Lunch at cafe"
+                  required
+                  aria-describedby="description-error"
+                  aria-invalid="false"
+                />
+                <p
+                  class="field-error"
+                  id="description-error"
+                  aria-live="polite"
+                ></p>
+              </div>
+
+              <div class="field">
+                <label for="expense-category">Category</label>
+                <select
+                  id="expense-category"
+                  name="category"
+                  required
+                  aria-describedby="category-error"
+                  aria-invalid="false"
+                >
+                  <option value="">Select a category</option>
+                  <option value="Food">Food</option>
+                  <option value="Petrol">Petrol</option>
+                  <option value="Salary">Salary</option>
+                  <option value="Shopping">Shopping</option>
+                  <option value="Travel">Travel</option>
+                  <option value="Utilities">Utilities</option>
+                  <option value="Entertainment">Entertainment</option>
+                  <option value="Healthcare">Healthcare</option>
+                  <option value="Education">Education</option>
+                  <option value="Rent">Rent</option>
+                  <option value="Other">Other</option>
+                </select>
+                <p
+                  class="field-error"
+                  id="category-error"
+                  aria-live="polite"
+                ></p>
+              </div>
+
+              <button type="submit" class="submit-button" id="expense-submit">
+                <span id="expense-submit-label">Add Expense</span>
+              </button>
+
+              <p
+                class="form-status"
+                id="expense-status"
+                role="status"
+                aria-live="polite"
+                tabindex="-1"
+                hidden
+              ></p>
+            </form>
+          </section>
+
+          <section class="panel panel--table" aria-labelledby="expense-table-title">
+            <div class="panel-heading panel-heading--split">
+              <div>
+                <p class="eyebrow">Activity</p>
+                <h2 id="expense-table-title">Recent expenses</h2>
+              </div>
+              <span class="panel-note">Newest first</span>
+            </div>
+
+            <div class="table-wrapper">
+              <table id="expense-table" class="is-empty" aria-label="Expense entries">
+                <thead>
+                  <tr>
+                    <th>Amount</th>
+                    <th>Description</th>
+                    <th>Category</th>
+                    <th>Date</th>
+                    <th>Delete</th>
+                  </tr>
+                </thead>
+                <tbody id="expense-table-body"></tbody>
+              </table>
+
+              <div id="empty-state" class="empty-state" hidden>
+                <span class="empty-state__icon" aria-hidden="true">₹</span>
+                <span>No expenses yet. Add your first expense to get started.</span>
+              </div>
+            </div>
+          </section>
         </div>
+      </main>
 
-        <div class="summary">
-          <div class="summary-item">
-            <p class="summary-label">Total Spent</p>
-            <p class="summary-value" id="total-amount">₹0.00</p>
-          </div>
-          <div class="summary-item">
-            <p class="summary-label">Transactions</p>
-            <p class="summary-value" id="transaction-count">0</p>
-          </div>
-        </div>
-
-        <form id="expense-form" novalidate>
-          <div class="field">
-            <label for="expense-amount">Amount spent (₹)</label>
-            <input
-              type="text"
-              id="expense-amount"
-              name="amount"
-              inputmode="decimal"
-              placeholder="e.g. 250.00"
-              required
-              aria-describedby="amount-error"
-              aria-invalid="false"
-            />
-            <p class="field-error" id="amount-error" aria-live="polite"></p>
-          </div>
-
-          <div class="field">
-            <label for="expense-description">Description</label>
-            <input
-              type="text"
-              id="expense-description"
-              name="description"
-              placeholder="e.g. Lunch at cafe"
-              required
-              aria-describedby="description-error"
-              aria-invalid="false"
-            />
-            <p class="field-error" id="description-error" aria-live="polite"></p>
-          </div>
-
-          <div class="field">
-            <label for="expense-category">Category</label>
-            <select
-              id="expense-category"
-              name="category"
-              required
-              aria-describedby="category-error"
-              aria-invalid="false"
-            >
-              <option value="">Select a category</option>
-              <option value="Food">Food</option>
-              <option value="Petrol">Petrol</option>
-              <option value="Salary">Salary</option>
-              <option value="Shopping">Shopping</option>
-              <option value="Travel">Travel</option>
-              <option value="Utilities">Utilities</option>
-              <option value="Entertainment">Entertainment</option>
-              <option value="Healthcare">Healthcare</option>
-              <option value="Education">Education</option>
-              <option value="Rent">Rent</option>
-              <option value="Other">Other</option>
-            </select>
-            <p class="field-error" id="category-error" aria-live="polite"></p>
-          </div>
-
-          <button type="submit" class="submit-button" id="expense-submit">
-            <span id="expense-submit-label">Add Expense</span>
-          </button>
-
-          <p
-            class="form-status"
-            id="expense-status"
-            role="status"
-            aria-live="polite"
-            tabindex="-1"
-            hidden
-          ></p>
-        </form>
-
-        <div class="table-section">
-          <table id="expense-table" aria-label="Expense entries">
-            <thead>
-              <tr>
-                <th>Amount</th>
-                <th>Description</th>
-                <th>Category</th>
-                <th>Date</th>
-                <th>Delete</th>
-              </tr>
-            </thead>
-            <tbody id="expense-table-body"></tbody>
-          </table>
-
-          <p id="empty-state" class="empty-state" hidden>
-            No expenses yet. Add your first expense above.
-          </p>
-        </div>
-      </section>
-
-      <p class="page-footer">Simple tracking. Clear decisions.</p>
-    </main>
+      <footer class="app-footer">Simple tracking. Clear decisions.</footer>
+    </div>
   </body>
 </html>
