@@ -21,7 +21,9 @@ const expenseHtml = fs.readFileSync(
 
 const {
   ALLOWED_CATEGORIES,
+  CASHFREE_JS_SDK_URL,
   formatCurrencyFromPaise,
+  formatPremiumPrice,
   toPaise,
 } = require("../public/js/expense");
 
@@ -98,4 +100,49 @@ test("dashboard exposes loading, empty, error and summary states", () => {
   assert.match(expenseHtml, /id="total-amount"/);
   assert.match(expenseHtml, /id="transaction-count"/);
   assert.match(expenseHtml, /id="user-name"/);
+});
+
+test("premium purchase UI uses the server price and Cashfree sandbox SDK", () => {
+  assert.equal(
+    CASHFREE_JS_SDK_URL,
+    "https://sdk.cashfree.com/js/v3/cashfree.js"
+  );
+  assert.equal(
+    formatPremiumPrice({ amount: "499.00", currency: "INR" }),
+    "₹499.00"
+  );
+  assert.equal(
+    formatPremiumPrice({ amount: "12.5", currency: "USD" }),
+    "USD 12.50"
+  );
+  assert.equal(formatPremiumPrice(null), "");
+
+  assert.match(expenseHtml, /id="premium-button"/);
+  assert.match(expenseHtml, /id="premium-price"/);
+  assert.match(expenseHtml, /id="premium-badge"/);
+  assert.match(expenseHtml, /id="premium-status"/);
+  assert.match(expenseHtml, /Buy Premium Membership/);
+  assert.match(expenseHtml, /id="premium-button"[^>]*hidden/);
+  assert.match(expenseHtml, /id="premium-badge"[^>]*hidden/);
+
+  assert.match(expenseScript, /fetchPremiumStatus/);
+  assert.match(expenseScript, /data\.price/);
+  assert.match(expenseScript, /premiumButton\.hidden = !canPurchase/);
+  assert.match(expenseScript, /mode: "sandbox"/);
+  assert.doesNotMatch(expenseScript, /mode:\s*"production"/);
+  assert.doesNotMatch(expenseScript, /499/);
+});
+
+test("premium checkout verifies with the backend before showing final states", () => {
+  assert.match(expenseScript, /paymentSessionId: order\.paymentSessionId/);
+  assert.match(expenseScript, /redirectTarget: "_modal"/);
+  assert.match(expenseScript, /await verifyPremiumOrder\(order\.id\)/);
+  assert.match(expenseScript, /"Transaction successful"/);
+  assert.match(expenseScript, /"TRANSACTION FAILED"/);
+  assert.match(expenseScript, /Payment is still processing/);
+  assert.match(expenseScript, /await fetchPremiumStatus\(\)/);
+
+  // The Cashfree browser result is never treated as proof of payment.
+  assert.doesNotMatch(expenseScript, /result\.paymentDetails/);
+  assert.doesNotMatch(expenseScript, /paymentDetails\s*&&/);
 });

@@ -45,7 +45,7 @@ async function authenticate(request, response, next) {
 
   try {
     const user = await User.findByPk(userId, {
-      attributes: ["id", "name", "email"],
+      attributes: ["id", "name", "email", "isPremium"],
     });
 
     if (!user) {

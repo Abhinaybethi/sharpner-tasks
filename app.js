@@ -7,7 +7,9 @@ const path = require("path");
 const cookieParser = require("cookie-parser");
 const userRoutes = require("./routes/user");
 const expenseRoutes = require("./routes/expense");
+const premiumRoutes = require("./routes/premium");
 const { validateAuthConfig } = require("./config/auth");
+const { validatePaymentConfig } = require("./config/payments");
 const { authenticate } = require("./middleware/authenticate");
 const {
   generateCsrfToken,
@@ -19,7 +21,16 @@ const app = express();
 const publicDirectory = path.join(__dirname, "public");
 const viewsDirectory = path.join(__dirname, "views");
 
-app.use(express.json({ limit: "10kb" }));
+app.use(
+  express.json({
+    limit: "100kb",
+    // Cashfree signs the exact bytes it sends. Preserve the raw body before
+    // parsing so webhook verification does not depend on re-serialisation.
+    verify(request, response, buffer) {
+      request.rawBody = buffer.toString("utf8");
+    },
+  })
+);
 app.use(cookieParser());
 
 // Authenticated helpers. The CSRF endpoint returns the same token it stores
@@ -36,6 +47,7 @@ app.get("/api/me", authenticate, (request, response) => {
       id: request.user.id,
       name: request.user.name,
       email: request.user.email,
+      isPremium: request.user.isPremium === true,
     },
   });
 });
@@ -61,6 +73,10 @@ app.get("/expense/dashboard", authenticate, (request, response) => {
 // All expense APIs require authentication inside the router.
 app.use("/expense", expenseRoutes);
 
+// Premium status/order routes authenticate inside the router. The Cashfree
+// webhook is signature-verified and intentionally does not require JWT/CSRF.
+app.use("/api/premium", premiumRoutes);
+
 app.use(express.static(publicDirectory));
 
 app.use((request, response) => {
@@ -79,6 +95,9 @@ app.use((error, request, response, next) => {
 async function startServer(port = process.env.PORT || 3000) {
   // Fail fast if JWT configuration is missing or still a placeholder.
   validateAuthConfig();
+  // Rejects production mode. Missing Sandbox credentials only disable premium
+  // purchases; expenses continue to work.
+  validatePaymentConfig();
   await initializeDatabase();
 
   return app.listen(port, () => {

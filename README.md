@@ -2,11 +2,13 @@
 
 A beginner-friendly Expense Tracker built with Node.js, Express, MySQL,
 Sequelize, vanilla JavaScript, HTML5, and CSS3. Users can sign up, log in, add
-daily expenses, view only their own expenses, and delete their own records.
+daily expenses, view only their own expenses, delete their own records, and buy
+a lifetime premium membership through Cashfree Sandbox.
 
 This is an incremental Sharpener assignment. Authentication is JWT-based and
 uses an `HttpOnly` cookie plus CSRF protection. Expense ownership is enforced in
-the database queries, not in the browser.
+the database queries, not in the browser. Payment success is decided only by
+server-side Cashfree verification, never by a browser callback.
 
 ## Project overview
 
@@ -14,12 +16,17 @@ the database queries, not in the browser.
 - Login with bcrypt password verification and a signed JWT.
 - Protected expense dashboard served outside the public static directory.
 - Add, list, and delete expenses through authenticated REST APIs.
-- MySQL is the source of truth; refreshing the browser reloads expenses.
+- Server-priced **Buy Premium Membership** button and persistent premium badge.
+- Cashfree Sandbox order creation, backend verification, and signed webhooks.
+- MySQL is the source of truth; refreshing the browser reloads expenses and
+  premium state.
 - Responsive dashboard for mobile, tablet, and desktop.
-- Automated backend, multi-user security, and frontend source tests.
+- Automated backend, multi-user security, payment, and frontend source tests.
 
 Detailed theory answers are in
-[`docs/user-authentication.md`](docs/user-authentication.md).
+[`docs/user-authentication.md`](docs/user-authentication.md). Payment design,
+schema, API, sandbox setup, and limitations are in
+[`docs/payment-integration.md`](docs/payment-integration.md).
 
 ## Technology stack
 
@@ -32,10 +39,14 @@ Detailed theory answers are in
 - dotenv for environment configuration
 - express-rate-limit for login/signup rate limiting
 - cookie-parser for cookie handling
+- `cashfree-pg` 6.0.6 for Cashfree Sandbox server APIs
+- Cashfree JS SDK v3 for sandbox checkout
+- axios 1.21.1 for the isolated Cashfree HTTP client and timeout
 - HTML5, CSS3, vanilla JavaScript, and the Fetch API
 - Node's built-in test runner (`node:test`)
 
-No frontend framework, Docker, MongoDB, AWS, or paid API is used.
+No frontend framework, Docker, MongoDB, AWS, or real-money payment processing is
+used.
 
 ## Folder structure
 
@@ -43,22 +54,31 @@ No frontend framework, Docker, MongoDB, AWS, or paid API is used.
 expense-tracker/
 ├── config/
 │   ├── auth.js
-│   └── database.js
+│   ├── database.js
+│   └── payments.js
 ├── controllers/
 │   ├── expense.js
+│   ├── premium.js
 │   └── user.js
 ├── docs/
+│   ├── payment-integration.md
 │   └── user-authentication.md
 ├── middleware/
 │   ├── authenticate.js
 │   ├── csrf.js
-│   └── rateLimiter.js
+│   ├── rateLimiter.js
+│   └── requirePremium.js
 ├── models/
 │   ├── expense.js
+│   ├── order.js
 │   └── user.js
 ├── routes/
 │   ├── expense.js
+│   ├── premium.js
 │   └── user.js
+├── services/
+│   ├── cashfree.js
+│   └── paymentReconciliation.js
 ├── views/
 │   └── expense.html
 ├── public/
@@ -76,6 +96,7 @@ expense-tracker/
 │   ├── app.test.js
 │   ├── expense-frontend.test.js
 │   ├── login.test.js
+│   ├── payment-unit.test.js
 │   └── validation.test.js
 ├── .env.example
 ├── .gitignore
@@ -106,8 +127,9 @@ CREATE DATABASE expense_tracker
    `expense_tracker_test`. Tests create it if it does not exist.
 
 The application uses `sequelize.sync()` without `force`. This creates missing
-tables and indexes but does not drop or recreate existing tables. Never add
-`force: true` when working with real data.
+tables and indexes but does not drop or recreate existing tables. Startup then
+adds the premium columns to an existing `users` table only when they are
+missing. Never add `force: true` or `alter: true` when working with real data.
 
 ## Environment variables
 
@@ -126,6 +148,15 @@ DB_USER=your_mysql_user
 DB_PASSWORD=your_mysql_password
 JWT_SECRET=replace_with_a_random_secret_at_least_32_characters
 JWT_EXPIRES_IN=1h
+
+# Cashfree Sandbox only. Production credentials are rejected.
+CASHFREE_ENVIRONMENT=SANDBOX
+CASHFREE_CLIENT_ID=your_cashfree_sandbox_client_id
+CASHFREE_CLIENT_SECRET=your_cashfree_sandbox_client_secret
+CASHFREE_CUSTOMER_PHONE=9999999999
+PREMIUM_PRICE=499.00
+PREMIUM_CURRENCY=INR
+# CASHFREE_RETURN_URL=http://localhost:3000/expense/dashboard
 ```
 
 - `.env` is ignored by Git and must never be committed.
@@ -139,6 +170,13 @@ node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'
 
 - `NODE_ENV=production` makes the auth cookies `Secure`; production must use
   HTTPS.
+- `CASHFREE_ENVIRONMENT` must be `SANDBOX`. The server rejects production
+  payment mode. Without both client credentials, premium purchases are disabled
+  but expenses continue to work.
+- `PREMIUM_PRICE` and `PREMIUM_CURRENCY` configure the only price shown by the
+  dashboard. The browser cannot override them.
+- `CASHFREE_CUSTOMER_PHONE` is a documented Sandbox test phone; identity, name,
+  and email still come from the authenticated user.
 - Integration tests use `TEST_DB_NAME` (default: `expense_tracker_test`) and do
   not touch the development database.
 - `AUTH_RATE_LIMIT_MAX` and `AUTH_RATE_LIMIT_WINDOW_MS` override the login,
@@ -209,7 +247,13 @@ Clears both authentication cookies and returns `200`.
 
 #### `GET /api/me`
 
-Returns the authenticated user's public profile (`id`, `name`, `email`).
+Returns the authenticated user's public profile (`id`, `name`, `email`,
+`isPremium`).
+
+#### `GET /user/profile`
+
+Returns only `id`, `name`, `email`, and `isPremium`. The dashboard uses this to
+restore the premium badge after refresh or login.
 
 #### `GET /api/csrf-token`
 
@@ -267,6 +311,44 @@ Requires `X-CSRF-Token`. Deletes only when both the expense ID and the
 authenticated user ID match. Returns the same `404 Expense not found.` for a
 missing expense and for another user's expense.
 
+### Premium membership payments
+
+The dashboard shows an upper-right **Buy Premium Membership** button with the
+server-configured price. Payments use Cashfree Sandbox only. A browser callback
+or redirect is never proof of payment.
+
+#### `GET /api/premium/status`
+
+Authenticated. Returns `isPremium`, the server price/currency,
+`paymentsEnabled`, and `SANDBOX`. It never returns credentials.
+
+#### `POST /api/premium/orders`
+
+Authenticated and CSRF-protected. Creates or safely reuses a local `PENDING`
+order before opening checkout. Owner, amount, and currency are derived from the
+JWT user and server configuration. Premium users receive `409`; missing
+credentials return `503`; provider failures are persisted as `FAILED`.
+
+#### `POST /api/premium/orders/:orderId/verify`
+
+Authenticated and CSRF-protected. Looks up the order by both ID and
+`request.user.id`, re-fetches `PGOrderFetchPayments` from Cashfree, and updates
+the ledger transactionally. The success message is exactly
+`Transaction successful`; confirmed failure is exactly `TRANSACTION FAILED`.
+Uncertain, incomplete, abandoned, timed-out, or still-processing attempts remain
+`PENDING`. `SUCCESSFUL` is terminal and is never downgraded.
+
+#### `POST /api/premium/webhook`
+
+Public Cashfree callback without JWT/CSRF. It requires
+`x-webhook-signature` and `x-webhook-timestamp`, verifies the HMAC over the
+exact raw request body with the installed SDK, then re-fetches payment history
+instead of trusting the payload. Forged or tampered requests receive `401`;
+unknown orders are acknowledged; duplicate events are idempotent.
+
+Full payment design, sandbox setup, and limitations:
+[`docs/payment-integration.md`](docs/payment-integration.md).
+
 ## Database schema
 
 ### `users`
@@ -277,8 +359,13 @@ missing expense and for another user's expense.
 | `name` | VARCHAR(100) | NOT NULL |
 | `email` | VARCHAR(255) | NOT NULL, UNIQUE |
 | `password` | VARCHAR(255) | NOT NULL, bcrypt hash only |
+| `is_premium` | BOOLEAN | NOT NULL, default `false` |
+| `premium_activated_at` | DATETIME | Nullable, first verified activation |
 | `created_at` | DATETIME | NOT NULL |
 | `updated_at` | DATETIME | NOT NULL |
+
+Premium columns are added by a startup migration only when missing. Existing
+rows retain `is_premium = false`.
 
 ### `expenses`
 
@@ -292,6 +379,25 @@ missing expense and for another user's expense.
 | `created_at` | DATETIME | NOT NULL |
 | `updated_at` | DATETIME | NOT NULL |
 
+### `orders`
+
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | INTEGER | Primary key, auto-increment |
+| `merchant_order_id` | VARCHAR(64) | NOT NULL, UNIQUE, Cashfree `order_id` |
+| `cashfree_order_id` | VARCHAR(64) | Nullable, Cashfree `cf_order_id` |
+| `user_id` | INTEGER | NOT NULL, FK → `users.id`, indexed, cascade delete |
+| `amount` | DECIMAL(12,2) | NOT NULL |
+| `currency` | VARCHAR(3) | NOT NULL |
+| `status` | ENUM | `PENDING`, `SUCCESSFUL`, `FAILED` |
+| `payment_session_id` | VARCHAR(512) | Nullable checkout session |
+| `cashfree_payment_id` | VARCHAR(64) | Nullable successful/last attempt ID |
+| `failure_reason` | VARCHAR(500) | Nullable, sanitised reason |
+| `created_at` | DATETIME | NOT NULL |
+| `updated_at` | DATETIME | NOT NULL |
+
+Indexes cover `user_id`, `status`, `(user_id, status)`, and `created_at`.
+
 Relationships:
 
 ```js
@@ -304,14 +410,25 @@ Expense.belongsTo(User, {
   foreignKey: { name: "userId", allowNull: false },
   as: "user",
 });
+
+User.hasMany(Order, {
+  foreignKey: { name: "userId", allowNull: false },
+  as: "orders",
+});
+
+Order.belongsTo(User, {
+  foreignKey: { name: "userId", allowNull: false },
+  as: "user",
+});
 ```
 
-- One user has many expenses.
-- Every expense belongs to exactly one user.
-- `expenses.user_id` references `users.id`.
-- `ON DELETE CASCADE` removes expenses if a user is deleted.
+- One user has many expenses and many payment attempts.
+- Every expense and order belongs to exactly one user.
+- `expenses.user_id` and `orders.user_id` reference `users.id`.
+- `ON DELETE CASCADE` removes owned rows if a user is deleted.
 - Existing expense rows are never assigned to arbitrary users. The test suite
   checks for unowned rows instead of inventing an owner.
+- Order owner, amount, and currency are never accepted from the browser.
 
 ## Authentication architecture
 
@@ -362,19 +479,29 @@ cannot bypass authentication.
 - Rate limiting on signup/login/logout.
 - Server-side validation for every expense field.
 - Explicit allowlist of request fields; no spreading `request.body` into models.
-- Ownership enforced in `SELECT` and `DELETE` queries.
-- Same 404 for missing and cross-user expenses.
+- Ownership enforced in expense/order `SELECT`, `DELETE`, and verification queries.
+- Same 404 for missing and cross-user expenses or payment orders.
+- Premium price, currency, owner, and customer identity are derived server-side.
+- Browser payment callbacks and redirects are never treated as proof of payment.
+- Cashfree payment history is re-fetched and reconciled server-side before any
+  premium activation.
+- `SUCCESSFUL` orders and premium membership are never downgraded.
+- Webhook HMAC is verified against the exact raw body and timestamp; forged or
+  tampered webhooks are rejected.
+- Webhook and verification updates use transactions and row locks for idempotency.
 - Parameterized Sequelize queries protect against SQL injection.
 - Safe DOM rendering protects against XSS in descriptions.
-- Generic 500 responses avoid leaking stack traces or SQL errors.
+- Generic 500/provider responses avoid leaking stack traces, SQL errors, or
+  provider details.
 - `.env` is ignored; `.env.example` contains only placeholders.
+- Cashfree production mode is rejected by configuration validation.
 
 ## Testing
 
 ### Frontend/source tests (no MySQL)
 
 ```bash
-node --test tests/login.test.js tests/validation.test.js tests/expense-frontend.test.js
+node --test tests/login.test.js tests/validation.test.js tests/expense-frontend.test.js tests/payment-unit.test.js
 ```
 
 ### Full suite (requires MySQL credentials in `.env`)
@@ -399,7 +526,28 @@ Coverage includes:
 - add/get/delete expense validation;
 - database schema, DECIMAL precision, foreign key, and index checks;
 - two-user isolation, cross-user read/delete denial, forged `userId` rejection;
-- persistence after a refresh-style re-fetch and an HTTP server restart.
+- persistence after a refresh-style re-fetch and an HTTP server restart;
+- premium column migration, order `DECIMAL(12,2)`, status enum, unique merchant
+  order ID, owner foreign key, and indexes;
+- server-priced premium status with no secret leakage and expenses working when
+  Cashfree credentials are absent;
+- local `PENDING` order creation before checkout and safe reuse of an active
+  attempt;
+- provider-order failure persistence and a failed-then-later-verified success;
+- pending, abandoned, mismatched, and timed-out payment histories;
+- owner-scoped verification, authentication, CSRF, and premium repurchase
+  rejection;
+- forged, missing, and tampered webhook signatures, payload distrust, replay
+  idempotency, and terminal-success protection;
+- premium badge persistence across refresh, logout, and fresh login;
+- frontend sandbox SDK URL, server-driven price, and backend-verification
+  contract.
+
+Payment tests stub only the Cashfree provider methods. They use real HMAC
+generation and SDK signature verification. They do **not** create real Sandbox
+orders. See
+[`docs/payment-integration.md`](docs/payment-integration.md#sandbox-setup-and-real-testing)
+for separate real Sandbox testing steps.
 
 ### Screenshots
 
@@ -414,16 +562,26 @@ is made that the videos were watched.
 
 ## Known limitations
 
-- This assignment does not implement expense editing, reports, leaderboards,
-  premium memberships, payment gateways, or AWS deployment.
+- This assignment does not implement expense editing, reports, leaderboards, or
+  AWS deployment.
+- Premium membership is a single lifetime flag. Expiry, renewals, plan tiers,
+  refunds, and cancellation are out of scope.
+- Payments are Cashfree Sandbox only. Production payment mode is rejected.
+- Real Sandbox checkout and webhook delivery require valid Sandbox credentials
+  and a public HTTPS endpoint. Those secrets are not committed, and local webhook
+  delivery requires a temporary tunnel.
+- Checkout is browser-driven. If the browser closes before returning, the order
+  remains `PENDING` until a later verification or webhook reconciliation.
 - Login/successful authentication is cookie-based. A full production deployment
   must use HTTPS and set `NODE_ENV=production` so cookies are `Secure`.
 - Rate limiting is in-memory per process; a multi-instance deployment would need
   a shared store such as Redis.
-- CSRF protection is implemented for expense mutations. Logout is not a
-  data-reading operation but could also be CSRF-protected in a future revision.
+- CSRF protection is implemented for expense and premium mutations. Logout is
+  not a data-reading operation but could also be CSRF-protected in a future
+  revision.
 - The integration tests require a local MySQL account with permission to use the
-  test database. Without credentials, only frontend/source tests can run.
+  test database. Without credentials, only frontend/source and pure payment tests
+  can run.
 - The test suite restarts the HTTP server in-process for persistence testing. It
   does not restart the operating-system process.
 

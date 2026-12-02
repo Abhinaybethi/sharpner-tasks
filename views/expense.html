@@ -18,6 +18,13 @@
         </a>
 
         <div class="dashboard-actions">
+          <span class="premium-badge" id="premium-badge" hidden>
+            Premium member
+          </span>
+          <button class="premium-button" id="premium-button" type="button" hidden>
+            <span class="premium-button__label">Buy Premium Membership</span>
+            <span class="premium-button__price" id="premium-price"></span>
+          </button>
           <span class="user-greeting" id="user-greeting"
             >Welcome back, <span id="user-name">User</span></span
           >
@@ -26,6 +33,14 @@
           </button>
         </div>
       </header>
+
+      <p
+        class="premium-status"
+        id="premium-status"
+        role="status"
+        aria-live="polite"
+        hidden
+      ></p>
 
       <main class="dashboard-main">
         <section class="dashboard-overview" aria-labelledby="expense-title">

@@ -13,15 +13,27 @@ process.env.JWT_EXPIRES_IN = "1h";
 // threshold so auth coverage is not blocked by the production default.
 process.env.AUTH_RATE_LIMIT_MAX = "10000";
 
+// Deterministic Sandbox test configuration. Provider calls are stubbed in the
+// payment tests; these values also exercise real webhook HMAC verification.
+process.env.CASHFREE_ENVIRONMENT = "SANDBOX";
+process.env.CASHFREE_CLIENT_ID = "test_cashfree_client_id";
+process.env.CASHFREE_CLIENT_SECRET = "test_cashfree_client_secret";
+process.env.CASHFREE_CUSTOMER_PHONE = "9999999999";
+process.env.PREMIUM_PRICE = "499.00";
+process.env.PREMIUM_CURRENCY = "INR";
+
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
+const crypto = require("node:crypto");
 const jwt = require("jsonwebtoken");
 const mysql = require("mysql2/promise");
 const app = require("../app");
 const { sequelize, initializeDatabase } = require("../config/database");
 const User = require("../models/user");
 const Expense = require("../models/expense");
+const Order = require("../models/order");
+const cashfreeService = require("../services/cashfree");
 
 const TEST_DB_NAME = process.env.DB_NAME;
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -215,6 +227,140 @@ async function createLoggedInUser(prefix) {
   assert.ok(user);
 
   return { jar, user, email, password };
+}
+
+async function getPremiumStatus(jar) {
+  return jar.fetchWithCookies(`${baseUrl}/api/premium/status`);
+}
+
+async function createPremiumOrder(jar, options = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (options.skipCsrf !== true) {
+    headers["X-CSRF-Token"] =
+      options.csrfToken || (await getCsrfToken(jar));
+  }
+
+  return jar.fetchWithCookies(`${baseUrl}/api/premium/orders`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(options.body || {}),
+  });
+}
+
+async function verifyPremiumOrder(jar, orderId, options = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (options.skipCsrf !== true) {
+    headers["X-CSRF-Token"] =
+      options.csrfToken || (await getCsrfToken(jar));
+  }
+
+  return jar.fetchWithCookies(
+    `${baseUrl}/api/premium/orders/${encodeURIComponent(orderId)}/verify`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    }
+  );
+}
+
+async function postCashfreeWebhook(rawBody, options = {}) {
+  const headers = { "Content-Type": "application/json" };
+
+  if (options.signature) {
+    headers["x-webhook-signature"] = options.signature;
+  }
+  if (options.timestamp) {
+    headers["x-webhook-timestamp"] = options.timestamp;
+  }
+
+  return fetch(`${baseUrl}/api/premium/webhook`, {
+    method: "POST",
+    headers,
+    body: rawBody,
+  });
+}
+
+function signWebhookBody(rawBody, timestamp) {
+  return crypto
+    .createHmac("sha256", process.env.CASHFREE_CLIENT_SECRET)
+    .update(`${timestamp}${rawBody}`)
+    .digest("base64");
+}
+
+function makeProviderPayment(merchantOrderId, overrides = {}) {
+  return {
+    cf_payment_id: "1000000001",
+    order_id: merchantOrderId,
+    payment_status: "SUCCESS",
+    payment_amount: 499,
+    payment_currency: "INR",
+    payment_message: "Payment successful",
+    ...overrides,
+  };
+}
+
+function makeWebhookEvent(merchantOrderId, overrides = {}) {
+  return JSON.stringify({
+    type: "PAYMENT_SUCCESS_WEBHOOK",
+    data: {
+      order: { order_id: merchantOrderId },
+      payment: {
+        order_id: merchantOrderId,
+        payment_status: "SUCCESS",
+        payment_amount: 499,
+        payment_currency: "INR",
+        ...overrides,
+      },
+    },
+  });
+}
+
+async function createOrderWithStub(jar) {
+  const state = {
+    calls: [],
+    cashfreeOrderId: `cf_order_${Date.now()}`,
+    paymentSessionId: `session_${Date.now()}_${emailCounter}`,
+  };
+
+  const response = await withCashfreeStubs(
+    {
+      createOrder: async (request) => {
+        state.calls.push(request);
+        return {
+          cashfreeOrderId: state.cashfreeOrderId,
+          paymentSessionId: state.paymentSessionId,
+          providerOrderStatus: "ACTIVE",
+        };
+      },
+    },
+    () => createPremiumOrder(jar)
+  );
+
+  assert.equal(response.status, 201);
+  const body = await response.json();
+  state.body = body;
+  state.order = await Order.findByPk(body.order.id);
+  assert.ok(state.order);
+
+  return state;
+}
+
+async function withCashfreeStubs(stubs, callback) {
+  const originals = {};
+
+  for (const [name, implementation] of Object.entries(stubs)) {
+    originals[name] = cashfreeService[name];
+    cashfreeService[name] = implementation;
+  }
+
+  try {
+    return await callback();
+  } finally {
+    for (const [name, implementation] of Object.entries(originals)) {
+      cashfreeService[name] = implementation;
+    }
+  }
 }
 
 function tamperPayload(token) {
@@ -854,5 +1000,572 @@ describe("Persistence", () => {
     assert.ok(persisted);
     const stored = await Expense.findByPk(persisted.id);
     assert.equal(stored.userId, user.id);
+  });
+});
+
+describe("Premium payment schema", () => {
+  test("users have non-null premium state and activation timestamp columns", async () => {
+    const [columns] = await sequelize.query(`
+      SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'
+    `);
+    const byName = Object.fromEntries(
+      columns.map((column) => [column.COLUMN_NAME, column])
+    );
+
+    assert.equal(byName.is_premium.IS_NULLABLE, "NO");
+    assert.equal(String(byName.is_premium.COLUMN_DEFAULT), "0");
+    assert.equal(byName.premium_activated_at.IS_NULLABLE, "YES");
+  });
+
+  test("orders table has owner, amount, status, provider IDs and indexes", async () => {
+    const [columns] = await sequelize.query(`
+      SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, NUMERIC_PRECISION, NUMERIC_SCALE, COLUMN_TYPE
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'orders'
+    `);
+    const byName = Object.fromEntries(
+      columns.map((column) => [column.COLUMN_NAME, column])
+    );
+
+    assert.equal(byName.amount.DATA_TYPE, "decimal");
+    assert.equal(Number(byName.amount.NUMERIC_PRECISION), 12);
+    assert.equal(Number(byName.amount.NUMERIC_SCALE), 2);
+    assert.equal(byName.amount.IS_NULLABLE, "NO");
+    assert.equal(byName.user_id.IS_NULLABLE, "NO");
+    assert.equal(byName.merchant_order_id.IS_NULLABLE, "NO");
+    assert.equal(byName.currency.IS_NULLABLE, "NO");
+    assert.equal(byName.status.IS_NULLABLE, "NO");
+    assert.match(byName.status.COLUMN_TYPE, /PENDING/);
+    assert.match(byName.status.COLUMN_TYPE, /SUCCESSFUL/);
+    assert.match(byName.status.COLUMN_TYPE, /FAILED/);
+    assert.equal(byName.cashfree_order_id.IS_NULLABLE, "YES");
+    assert.equal(byName.payment_session_id.IS_NULLABLE, "YES");
+    assert.equal(byName.cashfree_payment_id.IS_NULLABLE, "YES");
+    assert.equal(byName.failure_reason.IS_NULLABLE, "YES");
+    assert.ok(byName.created_at);
+    assert.ok(byName.updated_at);
+
+    const [foreignKeys] = await sequelize.query(`
+      SELECT REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+      FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'orders'
+        AND COLUMN_NAME = 'user_id'
+        AND REFERENCED_TABLE_NAME IS NOT NULL
+    `);
+    assert.equal(foreignKeys.length, 1);
+    assert.equal(foreignKeys[0].REFERENCED_TABLE_NAME, "users");
+    assert.equal(foreignKeys[0].REFERENCED_COLUMN_NAME, "id");
+
+    const [indexes] = await sequelize.query("SHOW INDEX FROM orders");
+    const merchantIndex = indexes.find(
+      (index) => index.Column_name === "merchant_order_id"
+    );
+    assert.ok(merchantIndex);
+    assert.equal(Number(merchantIndex.Non_unique), 0);
+    assert.ok(indexes.some((index) => index.Column_name === "user_id"));
+    assert.ok(indexes.some((index) => index.Column_name === "status"));
+
+    assert.ok(User.associations.orders);
+    assert.equal(User.associations.orders.associationType, "HasMany");
+    assert.ok(Order.associations.user);
+    assert.equal(Order.associations.user.associationType, "BelongsTo");
+    assert.equal(User.associations.orders.foreignKey, "userId");
+    assert.equal(Order.associations.user.foreignKey, "userId");
+  });
+});
+
+describe("Premium membership payments", () => {
+  test("premium status is authenticated, server-priced and secret-free", async () => {
+    const { jar, user } = await createLoggedInUser("premium-status");
+
+    const unauthenticated = await fetch(`${baseUrl}/api/premium/status`);
+    assert.equal(unauthenticated.status, 401);
+
+    const response = await getPremiumStatus(jar);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.isPremium, false);
+    assert.deepEqual(body.price, { amount: "499.00", currency: "INR" });
+    assert.equal(body.environment, "SANDBOX");
+    assert.equal(body.paymentsEnabled, true);
+    assert.ok(!JSON.stringify(body).includes(process.env.CASHFREE_CLIENT_SECRET));
+
+    const profileResponse = await jar.fetchWithCookies(
+      `${baseUrl}/user/profile`
+    );
+    assert.equal(profileResponse.status, 200);
+    const profile = await profileResponse.json();
+    assert.deepEqual(Object.keys(profile.user).sort(), [
+      "email",
+      "id",
+      "isPremium",
+      "name",
+    ]);
+    assert.deepEqual(profile.user, {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      isPremium: false,
+    });
+
+    const meResponse = await jar.fetchWithCookies(`${baseUrl}/api/me`);
+    const me = await meResponse.json();
+    assert.equal(me.user.isPremium, false);
+    assert.deepEqual(Object.keys(me.user).sort(), [
+      "email",
+      "id",
+      "isPremium",
+      "name",
+    ]);
+  });
+
+  test("expenses keep working when Cashfree credentials are absent", async () => {
+    const saved = {
+      clientId: process.env.CASHFREE_CLIENT_ID,
+      clientSecret: process.env.CASHFREE_CLIENT_SECRET,
+    };
+
+    delete process.env.CASHFREE_CLIENT_ID;
+    delete process.env.CASHFREE_CLIENT_SECRET;
+
+    try {
+      const { jar } = await createLoggedInUser("payments-disabled");
+
+      const statusResponse = await getPremiumStatus(jar);
+      const statusBody = await statusResponse.json();
+      assert.equal(statusBody.paymentsEnabled, false);
+      assert.deepEqual(statusBody.price, { amount: "499.00", currency: "INR" });
+
+      const orderResponse = await createPremiumOrder(jar);
+      assert.equal(orderResponse.status, 503);
+      assert.equal(
+        (await orderResponse.json()).message,
+        "Payments are temporarily unavailable."
+      );
+
+      const addResponse = await addExpense(jar, {
+        amount: "12.50",
+        description: "Expense without payment credentials",
+        category: "Food",
+      });
+      assert.equal(addResponse.status, 201);
+
+      const expensesResponse = await getExpenses(jar);
+      const expensesBody = await expensesResponse.json();
+      assert.ok(
+        expensesBody.expenses.some(
+          (expense) => expense.description === "Expense without payment credentials"
+        )
+      );
+    } finally {
+      process.env.CASHFREE_CLIENT_ID = saved.clientId;
+      process.env.CASHFREE_CLIENT_SECRET = saved.clientSecret;
+    }
+  });
+
+  test("order creation persists PENDING before checkout and reuses an active attempt", async () => {
+    const { jar, user } = await createLoggedInUser("premium-create");
+    const calls = [];
+    let responseBody;
+
+    const response = await withCashfreeStubs(
+      {
+        createOrder: async (request) => {
+          calls.push(request);
+          return {
+            cashfreeOrderId: "cf_order_create_1",
+            paymentSessionId: "session_create_1",
+            providerOrderStatus: "ACTIVE",
+          };
+        },
+      },
+      () =>
+        createPremiumOrder(jar, {
+          body: {
+            amount: "1.00",
+            currency: "USD",
+            userId: 999999,
+            isPremium: true,
+          },
+        })
+    );
+
+    assert.equal(response.status, 201);
+    responseBody = await response.json();
+    assert.equal(responseBody.message, "Payment order created.");
+    assert.equal(responseBody.order.status, "PENDING");
+    assert.equal(Number(responseBody.order.amount), 499);
+    assert.equal(responseBody.order.currency, "INR");
+    assert.equal(responseBody.order.paymentSessionId, "session_create_1");
+    assert.equal(responseBody.order.cashfreeOrderId, "cf_order_create_1");
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].amount, "499.00");
+    assert.equal(calls[0].currency, "INR");
+    assert.equal(calls[0].customer.id, user.id);
+    assert.equal(calls[0].customer.name, user.name);
+    assert.equal(calls[0].customer.email, user.email);
+
+    const stored = await Order.findByPk(responseBody.order.id);
+    assert.equal(stored.userId, user.id);
+    assert.equal(stored.status, "PENDING");
+    assert.equal(Number(stored.amount), 499);
+    assert.equal(stored.currency, "INR");
+    assert.equal(stored.paymentSessionId, "session_create_1");
+
+    const reused = await createPremiumOrder(jar);
+    assert.equal(reused.status, 201);
+    const reusedBody = await reused.json();
+    assert.equal(reusedBody.message, "Existing payment order reused.");
+    assert.equal(reusedBody.order.id, responseBody.order.id);
+    assert.equal(calls.length, 1);
+    assert.equal(await Order.count({ where: { userId: user.id } }), 1);
+  });
+
+  test("provider order failures are persisted as FAILED without exposing details", async () => {
+    const { jar, user } = await createLoggedInUser("premium-provider-failure");
+
+    const response = await withCashfreeStubs(
+      {
+        createOrder: async () => {
+          const error = new Error("provider exploded with secret details");
+          error.code = "PROVIDER_UNAVAILABLE";
+          throw error;
+        },
+      },
+      () => createPremiumOrder(jar)
+    );
+
+    assert.equal(response.status, 502);
+    const body = await response.json();
+    assert.equal(body.message, "Unable to start the payment. Please try again.");
+    assert.ok(!JSON.stringify(body).includes("provider exploded"));
+
+    const orders = await Order.findAll({ where: { userId: user.id } });
+    assert.equal(orders.length, 1);
+    assert.equal(orders[0].status, "FAILED");
+    assert.equal(orders[0].paymentSessionId, null);
+    assert.equal(orders[0].failureReason, "Cashfree order creation failed.");
+
+    const refreshedUser = await User.findByPk(user.id);
+    assert.equal(refreshedUser.isPremium, false);
+  });
+
+  test("a failed attempt is persisted and a later verified success activates premium", async () => {
+    const { jar, user, email, password } = await createLoggedInUser(
+      "premium-retry-success"
+    );
+    const created = await createOrderWithStub(jar);
+    const merchantOrderId = created.order.merchantOrderId;
+
+    const failedPayment = makeProviderPayment(merchantOrderId, {
+      cf_payment_id: "cf_failed_1",
+      payment_status: "FAILED",
+      payment_message: "Card declined",
+      error_details: { error_reason: "Insufficient funds" },
+    });
+
+    const failedResponse = await withCashfreeStubs(
+      { fetchPayments: async () => [failedPayment] },
+      () => verifyPremiumOrder(jar, created.order.id)
+    );
+    assert.equal(failedResponse.status, 200);
+    const failedBody = await failedResponse.json();
+    assert.equal(failedBody.status, "FAILED");
+    assert.equal(failedBody.isPremium, false);
+    assert.equal(failedBody.message, "TRANSACTION FAILED");
+    assert.equal(failedBody.order.status, "FAILED");
+
+    await created.order.reload();
+    assert.equal(created.order.status, "FAILED");
+    assert.equal(created.order.cashfreePaymentId, "cf_failed_1");
+    assert.equal(created.order.failureReason, "Insufficient funds");
+
+    const userAfterFailure = await User.findByPk(user.id);
+    assert.equal(userAfterFailure.isPremium, false);
+    assert.equal(userAfterFailure.premiumActivatedAt, null);
+
+    const successPayment = makeProviderPayment(merchantOrderId, {
+      cf_payment_id: "cf_success_2",
+      payment_status: "SUCCESS",
+      payment_message: "Payment successful",
+    });
+
+    const successResponse = await withCashfreeStubs(
+      { fetchPayments: async () => [failedPayment, successPayment] },
+      () => verifyPremiumOrder(jar, created.order.id)
+    );
+    assert.equal(successResponse.status, 200);
+    const successBody = await successResponse.json();
+    assert.equal(successBody.status, "SUCCESSFUL");
+    assert.equal(successBody.isPremium, true);
+    assert.equal(successBody.message, "Transaction successful");
+    assert.equal(successBody.order.status, "SUCCESSFUL");
+
+    await created.order.reload();
+    assert.equal(created.order.status, "SUCCESSFUL");
+    assert.equal(created.order.cashfreePaymentId, "cf_success_2");
+    assert.equal(created.order.failureReason, null);
+
+    const premiumUser = await User.findByPk(user.id);
+    assert.equal(premiumUser.isPremium, true);
+    assert.ok(premiumUser.premiumActivatedAt instanceof Date);
+    const activatedAt = premiumUser.premiumActivatedAt.getTime();
+
+    const profileResponse = await jar.fetchWithCookies(
+      `${baseUrl}/user/profile`
+    );
+    const profile = await profileResponse.json();
+    assert.equal(profile.user.isPremium, true);
+
+    const statusResponse = await getPremiumStatus(jar);
+    const statusBody = await statusResponse.json();
+    assert.equal(statusBody.isPremium, true);
+
+    const logoutResponse = await jar.fetchWithCookies(
+      `${baseUrl}/user/logout`,
+      { method: "POST" }
+    );
+    assert.equal(logoutResponse.status, 200);
+
+    const freshJar = createCookieJar();
+    assert.equal((await login(freshJar, { email, password })).status, 200);
+
+    const freshProfile = await freshJar.fetchWithCookies(
+      `${baseUrl}/user/profile`
+    );
+    assert.equal((await freshProfile.json()).user.isPremium, true);
+
+    const orderCountBeforeRepurchase = await Order.count({
+      where: { userId: user.id },
+    });
+    const repurchaseResponse = await withCashfreeStubs(
+      {
+        createOrder: async () => {
+          throw new Error("A premium user must not reach the provider.");
+        },
+      },
+      () => createPremiumOrder(freshJar)
+    );
+    assert.equal(repurchaseResponse.status, 409);
+    assert.equal(
+      (await repurchaseResponse.json()).message,
+      "Premium membership is already active."
+    );
+    assert.equal(
+      await Order.count({ where: { userId: user.id } }),
+      orderCountBeforeRepurchase
+    );
+
+    const preservedResponse = await withCashfreeStubs(
+      {
+        fetchPayments: async () => {
+          throw new Error("A settled success must not be re-evaluated.");
+        },
+      },
+      () => verifyPremiumOrder(freshJar, created.order.id)
+    );
+    assert.equal(preservedResponse.status, 200);
+    const preservedBody = await preservedResponse.json();
+    assert.equal(preservedBody.status, "SUCCESSFUL");
+    assert.equal(preservedBody.message, "Transaction successful");
+
+    const finalUser = await User.findByPk(user.id);
+    assert.equal(finalUser.isPremium, true);
+    assert.equal(finalUser.premiumActivatedAt.getTime(), activatedAt);
+  });
+
+  test("empty, abandoned and uncertain attempts remain PENDING until proof arrives", async () => {
+    const { jar, user } = await createLoggedInUser("premium-pending");
+    const created = await createOrderWithStub(jar);
+    const merchantOrderId = created.order.merchantOrderId;
+
+    const attempts = [
+      [],
+      [
+        makeProviderPayment(merchantOrderId, {
+          cf_payment_id: "cf_pending_1",
+          payment_status: "PENDING",
+        }),
+      ],
+      [
+        makeProviderPayment(merchantOrderId, {
+          cf_payment_id: "cf_dropped_1",
+          payment_status: "USER_DROPPED",
+          payment_message: "Customer dropped at checkout",
+        }),
+      ],
+      [
+        makeProviderPayment(merchantOrderId, {
+          cf_payment_id: "cf_wrong_amount",
+          payment_amount: 1,
+        }),
+      ],
+      new Error("provider timeout"),
+    ];
+
+    for (const attempt of attempts) {
+      const response = await withCashfreeStubs(
+        {
+          fetchPayments: async () => {
+            if (attempt instanceof Error) throw attempt;
+            return attempt;
+          },
+        },
+        () => verifyPremiumOrder(jar, created.order.id)
+      );
+
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.status, "PENDING");
+      assert.equal(body.isPremium, false);
+      assert.equal(body.message, "Payment is still processing.");
+    }
+
+    await created.order.reload();
+    assert.equal(created.order.status, "PENDING");
+
+    const refreshedUser = await User.findByPk(user.id);
+    assert.equal(refreshedUser.isPremium, false);
+  });
+
+  test("premium mutations require auth and CSRF, and verification is owner-scoped", async () => {
+    const userA = await createLoggedInUser("premium-owner-a");
+    const userB = await createLoggedInUser("premium-owner-b");
+
+    const noAuth = await fetch(`${baseUrl}/api/premium/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": "anything",
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(noAuth.status, 401);
+
+    const noCsrf = await createPremiumOrder(userA.jar, {
+      skipCsrf: true,
+      body: { amount: "1.00", userId: userB.user.id },
+    });
+    assert.equal(noCsrf.status, 403);
+
+    const invalidId = await verifyPremiumOrder(userA.jar, "not-an-order");
+    assert.equal(invalidId.status, 400);
+    assert.equal(
+      (await invalidId.json()).message,
+      "Invalid payment order ID."
+    );
+
+    const created = await createOrderWithStub(userA.jar);
+    assert.equal(created.order.userId, userA.user.id);
+
+    const crossUser = await verifyPremiumOrder(userB.jar, created.order.id);
+    assert.equal(crossUser.status, 404);
+    assert.equal(
+      (await crossUser.json()).message,
+      "Payment order not found."
+    );
+
+    assert.equal(
+      await Order.count({ where: { userId: userB.user.id } }),
+      0
+    );
+  });
+
+  test("webhooks require a valid raw-body signature and never trust payload status", async () => {
+    const { jar, user } = await createLoggedInUser("premium-webhook");
+    const created = await createOrderWithStub(jar);
+    const merchantOrderId = created.order.merchantOrderId;
+    const rawBody = makeWebhookEvent(merchantOrderId);
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = signWebhookBody(rawBody, timestamp);
+
+    const forged = await postCashfreeWebhook(rawBody, {
+      signature: "forged-signature",
+      timestamp,
+    });
+    assert.equal(forged.status, 401);
+    await created.order.reload();
+    assert.equal(created.order.status, "PENDING");
+    assert.equal((await User.findByPk(user.id)).isPremium, false);
+
+    const missing = await postCashfreeWebhook(rawBody, {});
+    assert.equal(missing.status, 401);
+
+    const tamperedBody = rawBody.replace(
+      '"payment_status":"SUCCESS"',
+      '"payment_status":"FAILED"'
+    );
+    const tampered = await postCashfreeWebhook(tamperedBody, {
+      signature,
+      timestamp,
+    });
+    assert.equal(tampered.status, 401);
+
+    const failedPayment = makeProviderPayment(merchantOrderId, {
+      cf_payment_id: "cf_webhook_failed",
+      payment_status: "FAILED",
+      payment_message: "Declined at bank",
+      error_details: { error_reason: "Declined at bank" },
+    });
+
+    const validButFailed = await withCashfreeStubs(
+      { fetchPayments: async () => [failedPayment] },
+      () => postCashfreeWebhook(rawBody, { signature, timestamp })
+    );
+    assert.equal(validButFailed.status, 200);
+    assert.equal(
+      (await validButFailed.json()).message,
+      "Webhook processed."
+    );
+    await created.order.reload();
+    assert.equal(created.order.status, "FAILED");
+    assert.equal((await User.findByPk(user.id)).isPremium, false);
+
+    const successPayment = makeProviderPayment(merchantOrderId, {
+      cf_payment_id: "cf_webhook_success",
+      payment_status: "SUCCESS",
+    });
+
+    const settled = await withCashfreeStubs(
+      { fetchPayments: async () => [failedPayment, successPayment] },
+      () => postCashfreeWebhook(rawBody, { signature, timestamp })
+    );
+    assert.equal(settled.status, 200);
+    await created.order.reload();
+    assert.equal(created.order.status, "SUCCESSFUL");
+
+    const premiumUser = await User.findByPk(user.id);
+    assert.equal(premiumUser.isPremium, true);
+    const activatedAt = premiumUser.premiumActivatedAt.getTime();
+
+    const replay = await withCashfreeStubs(
+      {
+        fetchPayments: async () => {
+          throw new Error("Settled orders must not be re-fetched.");
+        },
+      },
+      () => postCashfreeWebhook(rawBody, { signature, timestamp })
+    );
+    assert.equal(replay.status, 200);
+    await created.order.reload();
+    assert.equal(created.order.status, "SUCCESSFUL");
+
+    const replayedUser = await User.findByPk(user.id);
+    assert.equal(replayedUser.isPremium, true);
+    assert.equal(replayedUser.premiumActivatedAt.getTime(), activatedAt);
+
+    const unknownBody = makeWebhookEvent("PREMIUM_UNKNOWN_ORDER");
+    const unknownTimestamp = String(Math.floor(Date.now() / 1000));
+    const unknownSignature = signWebhookBody(unknownBody, unknownTimestamp);
+    const unknown = await postCashfreeWebhook(unknownBody, {
+      signature: unknownSignature,
+      timestamp: unknownTimestamp,
+    });
+    assert.equal(unknown.status, 200);
+    assert.equal((await unknown.json()).message, "Webhook ignored.");
   });
 });

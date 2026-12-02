@@ -22,6 +22,19 @@ function toPublicUser(user) {
   };
 }
 
+function toProfileUser(user) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    isPremium: user.isPremium === true,
+  };
+}
+
+function getProfile(request, response) {
+  return response.json({ user: toProfileUser(request.user) });
+}
+
 function setAuthCookies(response, user) {
   // Validates the secret without ever logging it.
   const { secret, expiresIn, algorithm } = getJwtConfig();
@@ -174,4 +187,4 @@ async function logout(request, response) {
   return response.status(200).json({ message: "Logged out successfully." });
 }
 
-module.exports = { signup, login, logout };
+module.exports = { signup, login, logout, getProfile };

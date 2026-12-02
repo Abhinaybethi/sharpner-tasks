@@ -37,6 +37,15 @@ const User = sequelize.define(
         notEmpty: { msg: "Password is required." },
       },
     },
+    isPremium: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+    premiumActivatedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+    },
   },
   {
     tableName: "users",

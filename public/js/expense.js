@@ -7,6 +7,11 @@ const EXPENSE_DELETE_ENDPOINT = (id) =>
 const CSRF_TOKEN_ENDPOINT = "/api/csrf-token";
 const LOGOUT_ENDPOINT = "/user/logout";
 const ME_ENDPOINT = "/api/me";
+const PREMIUM_STATUS_ENDPOINT = "/api/premium/status";
+const PREMIUM_ORDERS_ENDPOINT = "/api/premium/orders";
+const PREMIUM_VERIFY_ENDPOINT = (orderId) =>
+  `/api/premium/orders/${encodeURIComponent(orderId)}/verify`;
+const CASHFREE_JS_SDK_URL = "https://sdk.cashfree.com/js/v3/cashfree.js";
 
 const ALLOWED_CATEGORIES = [
   "Food",
@@ -24,6 +29,7 @@ const ALLOWED_CATEGORIES = [
 
 let csrfToken = null;
 let expenses = [];
+let premiumConfig = null;
 
 /** DOM elements (guarded so pure helpers can be tested in Node). */
 const hasDom = typeof document !== "undefined";
@@ -43,6 +49,10 @@ const totalAmountEl = byId("total-amount");
 const transactionCountEl = byId("transaction-count");
 const userNameEl = byId("user-name");
 const logoutButton = byId("logout-button");
+const premiumButton = byId("premium-button");
+const premiumPriceEl = byId("premium-price");
+const premiumBadge = byId("premium-badge");
+const premiumStatus = byId("premium-status");
 
 function setFieldError(fieldName, message) {
   const map = {
@@ -93,6 +103,77 @@ function setFormBusy(isBusy) {
   submitButton.disabled = isBusy;
   submitButton.classList.toggle("is-loading", isBusy);
   submitLabel.textContent = isBusy ? "Adding…" : "Add Expense";
+}
+
+function setPremiumStatus(message, type) {
+  if (!premiumStatus) return;
+
+  if (!message) {
+    premiumStatus.textContent = "";
+    premiumStatus.hidden = true;
+    delete premiumStatus.dataset.type;
+    return;
+  }
+
+  premiumStatus.textContent = message;
+  premiumStatus.dataset.type = type || "info";
+  premiumStatus.hidden = false;
+}
+
+function formatPremiumPrice(price) {
+  if (!price || price.amount === undefined || price.amount === null) {
+    return "";
+  }
+
+  const amount = Number(price.amount);
+  if (!Number.isFinite(amount)) {
+    return "";
+  }
+
+  const symbol = price.currency === "INR" ? "₹" : `${price.currency || ""} `;
+  return `${symbol}${amount.toFixed(2)}`;
+}
+
+function setPremiumBusy(isBusy) {
+  if (!premiumButton) return;
+
+  premiumButton.disabled = isBusy;
+  premiumButton.classList.toggle("is-loading", isBusy);
+}
+
+function renderPremiumState(data) {
+  premiumConfig = data || null;
+
+  const isPremium = Boolean(data && data.isPremium);
+  const priceLabel = formatPremiumPrice(data && data.price);
+  const canPurchase = Boolean(
+    !isPremium &&
+      data &&
+      data.paymentsEnabled === true &&
+      data.price &&
+      priceLabel
+  );
+
+  if (premiumBadge) {
+    premiumBadge.hidden = !isPremium;
+  }
+
+  if (premiumButton) {
+    premiumButton.hidden = !canPurchase;
+    premiumButton.disabled = false;
+    premiumButton.classList.remove("is-loading");
+
+    if (canPurchase) {
+      premiumPriceEl.textContent = priceLabel;
+      premiumButton.setAttribute(
+        "aria-label",
+        `Buy Premium Membership for ${priceLabel}`
+      );
+    } else {
+      premiumPriceEl.textContent = "";
+      premiumButton.removeAttribute("aria-label");
+    }
+  }
 }
 
 function readCookie(name) {
@@ -256,11 +337,205 @@ async function fetchCurrentUser() {
       if (userNameEl && data.user && data.user.name) {
         userNameEl.textContent = data.user.name;
       }
+      if (premiumBadge && data.user && data.user.isPremium === true) {
+        premiumBadge.hidden = false;
+      }
     } else if (response.status === 401) {
       handleSessionExpired();
     }
   } catch {
     // The dashboard still works even if the greeting cannot be loaded.
+  }
+}
+
+async function fetchPremiumStatus() {
+  try {
+    const response = await fetch(PREMIUM_STATUS_ENDPOINT, {
+      method: "GET",
+      headers: { "Content-Type": "application/json" },
+    });
+
+    if (response.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+
+    if (!response.ok) {
+      renderPremiumState({ isPremium: false, paymentsEnabled: false });
+      return;
+    }
+
+    const data = await response.json();
+    renderPremiumState(data);
+  } catch {
+    // Expenses remain fully usable if premium status cannot be loaded.
+    if (premiumButton) {
+      premiumButton.hidden = true;
+    }
+  }
+}
+
+function loadCashfreeCheckoutSdk() {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return Promise.reject(new Error("Cashfree checkout is browser-only."));
+  }
+
+  if (typeof window.Cashfree === "function") {
+    return Promise.resolve(window.Cashfree);
+  }
+
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = CASHFREE_JS_SDK_URL;
+    script.async = true;
+    script.onload = () => {
+      if (typeof window.Cashfree === "function") {
+        resolve(window.Cashfree);
+      } else {
+        reject(new Error("Cashfree checkout did not initialise."));
+      }
+    };
+    script.onerror = () => {
+      reject(new Error("Unable to load Cashfree checkout."));
+    };
+    document.head.appendChild(script);
+  });
+}
+
+async function postPremiumJson(url, payload) {
+  const send = () =>
+    fetch(url, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify(payload || {}),
+    });
+
+  let response = await send();
+
+  if (response.status === 403) {
+    await fetchCsrfToken();
+    response = await send();
+  }
+
+  return response;
+}
+
+async function verifyPremiumOrder(orderId) {
+  try {
+    const response = await postPremiumJson(PREMIUM_VERIFY_ENDPOINT(orderId), {});
+    const data = await response.json().catch(() => ({}));
+
+    if (response.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+
+    if (!response.ok) {
+      setPremiumStatus(
+        data.message || "Unable to confirm the payment. Please try again.",
+        "error"
+      );
+      return;
+    }
+
+    if (data.status === "SUCCESSFUL") {
+      setPremiumStatus("Transaction successful", "success");
+      await fetchPremiumStatus();
+      return;
+    }
+
+    if (data.status === "FAILED") {
+      setPremiumStatus("TRANSACTION FAILED", "error");
+      await fetchPremiumStatus();
+      return;
+    }
+
+    setPremiumStatus(
+      data.message || "Payment is still processing. Please refresh shortly.",
+      "info"
+    );
+  } catch {
+    setPremiumStatus(
+      "Unable to confirm the payment. Please refresh the page and try again.",
+      "error"
+    );
+  }
+}
+
+async function handleBuyPremium() {
+  if (!premiumButton || premiumButton.disabled) {
+    return;
+  }
+
+  setPremiumBusy(true);
+  setPremiumStatus("Opening secure checkout…", "info");
+
+  try {
+    const response = await postPremiumJson(PREMIUM_ORDERS_ENDPOINT, {});
+
+    if (response.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      if (response.status === 409) {
+        await fetchPremiumStatus();
+      }
+      setPremiumStatus(
+        data.message || "Unable to start the payment. Please try again.",
+        "error"
+      );
+      return;
+    }
+
+    const order = data.order;
+    if (!order || !order.paymentSessionId) {
+      setPremiumStatus(
+        "Unable to start the payment. Please try again.",
+        "error"
+      );
+      return;
+    }
+
+    const Cashfree = await loadCashfreeCheckoutSdk();
+    const cashfree = Cashfree({ mode: "sandbox" });
+    let result;
+
+    try {
+      result = await cashfree.checkout({
+        paymentSessionId: order.paymentSessionId,
+        redirectTarget: "_modal",
+      });
+    } catch {
+      setPremiumStatus(
+        "Unable to open secure checkout. Please try again.",
+        "error"
+      );
+      return;
+    }
+
+    if (result && result.redirect) {
+      setPremiumStatus(
+        "Complete the payment, then refresh this page to confirm membership.",
+        "info"
+      );
+      return;
+    }
+
+    // The browser result is never trusted as proof. Re-fetch the payment from
+    // Cashfree on the backend before showing success or failure.
+    setPremiumStatus("Verifying payment…", "info");
+    await verifyPremiumOrder(order.id);
+  } catch {
+    setPremiumStatus(
+      "Unable to reach the server. Please try again.",
+      "error"
+    );
+  } finally {
+    setPremiumBusy(false);
   }
 }
 
@@ -421,8 +696,13 @@ async function initializeExpensePage() {
   form.addEventListener("submit", handleAddExpense);
   logoutButton.addEventListener("click", handleLogout);
 
+  if (premiumButton) {
+    premiumButton.addEventListener("click", handleBuyPremium);
+  }
+
   await fetchCsrfToken();
   fetchCurrentUser();
+  fetchPremiumStatus();
   await loadExpenses();
 }
 
@@ -434,7 +714,9 @@ if (typeof document !== "undefined") {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     ALLOWED_CATEGORIES,
+    CASHFREE_JS_SDK_URL,
     formatCurrencyFromPaise,
+    formatPremiumPrice,
     toPaise,
     renderExpense,
     renderExpenseTable,
