@@ -7,8 +7,12 @@ const path = require("path");
 const cookieParser = require("cookie-parser");
 const userRoutes = require("./routes/user");
 const expenseRoutes = require("./routes/expense");
+const { validateAuthConfig } = require("./config/auth");
 const { authenticate } = require("./middleware/authenticate");
-const { generateCsrfToken } = require("./middleware/csrf");
+const {
+  generateCsrfToken,
+  setCsrfCookie,
+} = require("./middleware/csrf");
 const { initializeDatabase } = require("./config/database");
 
 const app = express();
@@ -18,15 +22,25 @@ const viewsDirectory = path.join(__dirname, "views");
 app.use(express.json({ limit: "10kb" }));
 app.use(cookieParser());
 
-// CSRF token endpoint for cookie-based authenticated forms.
+// Authenticated helpers. The CSRF endpoint returns the same token it stores
+// in the cookie so the browser can send it as X-CSRF-Token.
 app.get("/api/csrf-token", authenticate, (request, response) => {
-  response.json({ csrfToken: generateCsrfToken() });
+  const csrfToken = generateCsrfToken();
+  setCsrfCookie(response, csrfToken);
+  response.json({ csrfToken });
 });
 
-// API routes are mounted before static files so /user/* and /expense/* are
-// handled by Express.
+app.get("/api/me", authenticate, (request, response) => {
+  response.json({
+    user: {
+      id: request.user.id,
+      name: request.user.name,
+      email: request.user.email,
+    },
+  });
+});
+
 app.use("/user", userRoutes);
-app.use("/expense", expenseRoutes);
 
 // Public page routes (unauthenticated).
 app.get(["/", "/signup"], (request, response) => {
@@ -37,14 +51,16 @@ app.get("/login", (request, response) => {
   response.sendFile(path.join(publicDirectory, "login.html"));
 });
 
-// Protected dashboard route. The HTML is served from views/ (outside the
-// publicly served static directory) so static middleware cannot bypass the
-// authentication check by exposing the file directly.
+// Protected dashboard. The HTML lives outside public/, and the route is
+// registered before static middleware, so direct static access cannot bypass
+// authentication.
 app.get("/expense/dashboard", authenticate, (request, response) => {
   response.sendFile(path.join(viewsDirectory, "expense.html"));
 });
 
-// Public static assets (CSS, JS, images).
+// All expense APIs require authentication inside the router.
+app.use("/expense", expenseRoutes);
+
 app.use(express.static(publicDirectory));
 
 app.use((request, response) => {
@@ -61,6 +77,8 @@ app.use((error, request, response, next) => {
 });
 
 async function startServer(port = process.env.PORT || 3000) {
+  // Fail fast if JWT configuration is missing or still a placeholder.
+  validateAuthConfig();
   await initializeDatabase();
 
   return app.listen(port, () => {
@@ -70,7 +88,7 @@ async function startServer(port = process.env.PORT || 3000) {
 
 if (require.main === module) {
   startServer().catch((error) => {
-    console.error("Server startup failed:", error.name);
+    console.error("Server startup failed:", error.message);
     process.exit(1);
   });
 }

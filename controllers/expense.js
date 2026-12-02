@@ -2,7 +2,7 @@
 
 const Expense = require("../models/expense");
 
-const ALLOWED_CATEGORIES = [
+const ALLOWED_CATEGORIES = new Set([
   "Food",
   "Petrol",
   "Salary",
@@ -14,10 +14,10 @@ const ALLOWED_CATEGORIES = [
   "Education",
   "Rent",
   "Other",
-];
+]);
 
 const MAX_DESCRIPTION_LENGTH = 255;
-const MAX_AMOUNT_DECIMAL_PLACES = 2;
+const MAX_AMOUNT = 9999999999.99; // DECIMAL(12,2)
 
 function toPublicExpense(expense) {
   return {
@@ -29,56 +29,87 @@ function toPublicExpense(expense) {
   };
 }
 
-async function addExpense(request, response) {
-  const { amount, description, category } = request.body || {};
-  const userId = request.user.id;
-
-  // Validate amount
+function validateAmount(amount) {
   if (amount === undefined || amount === null || amount === "") {
-    return response.status(400).json({ message: "Amount is required." });
+    return "Amount is required.";
+  }
+
+  if (typeof amount !== "string" && typeof amount !== "number") {
+    return "Amount must be a positive number with up to two decimal places.";
   }
 
   const amountStr = String(amount).trim();
+
+  // Rejects zero, negatives, scientific notation and >2 decimal places.
+  if (!/^\d+(\.\d{1,2})?$/.test(amountStr)) {
+    return "Amount must be a positive number with up to two decimal places.";
+  }
+
   const amountNum = Number(amountStr);
-
-  if (!amountStr || !/^\d+(\.\d{1,2})?$/.test(amountStr)) {
-    return response.status(400).json({
-      message: "Amount must be a positive number with up to two decimal places.",
-    });
+  if (!Number.isFinite(amountNum) || amountNum <= 0) {
+    return "Amount must be greater than zero.";
+  }
+  if (amountNum > MAX_AMOUNT) {
+    return "Amount is too large.";
   }
 
-  if (amountNum <= 0) {
-    return response.status(400).json({ message: "Amount must be greater than zero." });
+  return "";
+}
+
+function validateDescription(description) {
+  if (typeof description !== "string") {
+    return "Description is required.";
   }
 
-  // Validate description
-  if (!description || typeof description !== "string") {
-    return response.status(400).json({ message: "Description is required." });
+  const trimmed = description.trim();
+  if (!trimmed) {
+    return "Description is required.";
+  }
+  if (trimmed.length > MAX_DESCRIPTION_LENGTH) {
+    return `Description must be at most ${MAX_DESCRIPTION_LENGTH} characters.`;
   }
 
-  const trimmedDescription = description.trim();
-  if (!trimmedDescription) {
-    return response.status(400).json({ message: "Description is required." });
-  }
-  if (trimmedDescription.length > MAX_DESCRIPTION_LENGTH) {
-    return response.status(400).json({
-      message: `Description must be at most ${MAX_DESCRIPTION_LENGTH} characters.`,
-    });
+  return "";
+}
+
+function validateCategory(category) {
+  if (typeof category !== "string" || !category) {
+    return "Category is required.";
   }
 
-  // Validate category
-  if (!category || typeof category !== "string") {
-    return response.status(400).json({ message: "Category is required." });
+  if (!ALLOWED_CATEGORIES.has(category)) {
+    return "Invalid category selected.";
   }
 
-  if (!ALLOWED_CATEGORIES.includes(category)) {
-    return response.status(400).json({ message: "Invalid category selected." });
+  return "";
+}
+
+async function addExpense(request, response) {
+  // Explicit allowlist. request.body is never spread into Sequelize.
+  const { amount, description, category } = request.body || {};
+
+  // Ownership comes only from the verified JWT, never from the request body.
+  const userId = request.user.id;
+
+  const amountError = validateAmount(amount);
+  if (amountError) {
+    return response.status(400).json({ message: amountError });
+  }
+
+  const descriptionError = validateDescription(description);
+  if (descriptionError) {
+    return response.status(400).json({ message: descriptionError });
+  }
+
+  const categoryError = validateCategory(category);
+  if (categoryError) {
+    return response.status(400).json({ message: categoryError });
   }
 
   try {
     const expense = await Expense.create({
-      amount: amountNum,
-      description: trimmedDescription,
+      amount: String(amount).trim(),
+      description: description.trim(),
       category,
       userId,
     });
@@ -97,9 +128,10 @@ async function getExpenses(request, response) {
   const userId = request.user.id;
 
   try {
+    // Ownership is enforced in the database query, not in the frontend.
     const expenses = await Expense.findAll({
       where: { userId },
-      order: [["createdAt", "DESC"]],
+      order: [["createdAt", "DESC"], ["id", "DESC"]],
       attributes: ["id", "amount", "description", "category", "createdAt"],
     });
 
@@ -114,25 +146,32 @@ async function getExpenses(request, response) {
 }
 
 async function deleteExpense(request, response) {
-  const expenseId = request.params.id;
+  const rawId = request.params.id;
   const userId = request.user.id;
 
-  if (!expenseId || !/^\d+$/.test(String(expenseId))) {
+  if (!/^\d+$/.test(String(rawId))) {
+    return response.status(400).json({ message: "Invalid expense ID." });
+  }
+
+  const expenseId = Number(rawId);
+  if (!Number.isSafeInteger(expenseId) || expenseId <= 0) {
     return response.status(400).json({ message: "Invalid expense ID." });
   }
 
   try {
-    const expense = await Expense.findOne({
+    // Both ID and authenticated user ID are required. Same 404 is returned
+    // for a missing expense and for another user's expense (no IDOR/BOLA).
+    const deletedCount = await Expense.destroy({
       where: { id: expenseId, userId },
     });
 
-    if (!expense) {
+    if (deletedCount === 0) {
       return response.status(404).json({ message: "Expense not found." });
     }
 
-    await expense.destroy();
-
-    return response.status(200).json({ message: "Expense deleted successfully." });
+    return response.status(200).json({
+      message: "Expense deleted successfully.",
+    });
   } catch (error) {
     console.error("Delete expense request failed:", error.name);
     return response.status(500).json({ message: "Unexpected server error." });

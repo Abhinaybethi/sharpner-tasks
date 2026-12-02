@@ -60,8 +60,14 @@ const Expense = sequelize.define(
   }
 );
 
-// One-to-many: a user can have many expenses.
-User.hasMany(Expense, { foreignKey: "userId", as: "expenses" });
-Expense.belongsTo(User, { foreignKey: "userId", as: "user" });
+// One-to-many: a user can have many expenses; every expense has one owner.
+User.hasMany(Expense, {
+  foreignKey: { name: "userId", allowNull: false },
+  as: "expenses",
+});
+Expense.belongsTo(User, {
+  foreignKey: { name: "userId", allowNull: false },
+  as: "user",
+});
 
 module.exports = Expense;

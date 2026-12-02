@@ -3,7 +3,12 @@
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const { Sequelize } = require("sequelize");
-const { generateCsrfToken } = require("../middleware/csrf");
+const { getJwtConfig } = require("../config/auth");
+const {
+  generateCsrfToken,
+  setCsrfCookie,
+  clearCsrfCookie,
+} = require("../middleware/csrf");
 const User = require("../models/user");
 
 const SALT_ROUNDS = 10;
@@ -18,11 +23,13 @@ function toPublicUser(user) {
 }
 
 function setAuthCookies(response, user) {
-  const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || "7d",
-  });
+  // Validates the secret without ever logging it.
+  const { secret, expiresIn, algorithm } = getJwtConfig();
 
-  const csrfToken = generateCsrfToken();
+  const token = jwt.sign({ userId: user.id }, secret, {
+    expiresIn,
+    algorithm,
+  });
 
   const isSecure = process.env.NODE_ENV === "production";
 
@@ -34,18 +41,12 @@ function setAuthCookies(response, user) {
     path: "/",
   });
 
-  response.cookie("csrf_token", csrfToken, {
-    httpOnly: false,
-    sameSite: "lax",
-    secure: isSecure,
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-    path: "/",
-  });
+  setCsrfCookie(response, generateCsrfToken());
 }
 
 function clearAuthCookies(response) {
   response.clearCookie("token", { path: "/" });
-  response.clearCookie("csrf_token", { path: "/" });
+  clearCsrfCookie(response);
 }
 
 async function signup(request, response) {
@@ -60,7 +61,9 @@ async function signup(request, response) {
     return response.status(400).json({ message: "Name is required." });
   }
   if (trimmedName.length > 100) {
-    return response.status(400).json({ message: "Name must be at most 100 characters." });
+    return response.status(400).json({
+      message: "Name must be at most 100 characters.",
+    });
   }
 
   if (!email || typeof email !== "string") {
@@ -73,7 +76,9 @@ async function signup(request, response) {
     return response.status(400).json({ message: "Enter a valid email address." });
   }
   if (normalizedEmail.length > 255) {
-    return response.status(400).json({ message: "Email must be at most 255 characters." });
+    return response.status(400).json({
+      message: "Email must be at most 255 characters.",
+    });
   }
 
   if (!password || typeof password !== "string") {
@@ -81,7 +86,9 @@ async function signup(request, response) {
   }
 
   if (password.length < 8) {
-    return response.status(400).json({ message: "Password must be at least 8 characters." });
+    return response.status(400).json({
+      message: "Password must be at least 8 characters.",
+    });
   }
 
   const passwordBytes = Buffer.byteLength(password, "utf8");
@@ -98,6 +105,7 @@ async function signup(request, response) {
 
     const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
 
+    // Explicit fields only; never spread request.body into the model.
     const user = await User.create({
       name: trimmedName,
       email: normalizedEmail,
@@ -148,6 +156,7 @@ async function login(request, response) {
       return response.status(401).json({ message: "Invalid email or password." });
     }
 
+    // Only after successful bcrypt verification is a token generated.
     setAuthCookies(response, user);
 
     return response.status(200).json({

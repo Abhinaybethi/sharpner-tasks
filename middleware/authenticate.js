@@ -1,45 +1,59 @@
 "use strict";
 
 const jwt = require("jsonwebtoken");
+const { getJwtConfig, JWT_ALGORITHM } = require("../config/auth");
 const User = require("../models/user");
 
+function unauthorized(response) {
+  return response.status(401).json({ message: "Authentication required." });
+}
+
 /**
- * Authentication middleware for cookie-based JWT sessions.
+ * Reusable authentication middleware for the existing cookie-based JWT
+ * transport. It extracts the token from the HttpOnly cookie, verifies the
+ * signature and expiration with jwt.verify(), restricts the algorithm,
+ * resolves the user from MySQL, and attaches it as request.user.
  *
- * Extracts the JWT from the HttpOnly authentication cookie, verifies its
- * signature and expiration, resolves the authenticated user from the
- * database, and attaches the user to `request.user`.
- *
- * Returns HTTP 401 for missing, malformed, invalid or expired tokens.
+ * It never trusts a userId supplied in req.body, req.query or headers.
  */
 async function authenticate(request, response, next) {
   const token = request.cookies && request.cookies.token;
 
   if (!token) {
-    return response.status(401).json({ message: "Authentication required." });
+    return unauthorized(response);
   }
 
   let decoded;
   try {
-    decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const { secret } = getJwtConfig();
+
+    // jwt.verify() checks the signature and expiration. jwt.decode() is
+    // never used because it does not verify either.
+    decoded = jwt.verify(token, secret, {
+      algorithms: [JWT_ALGORITHM],
+    });
   } catch (error) {
-    // Token is expired, malformed, or signed with a different secret.
-    return response.status(401).json({ message: "Authentication required." });
+    // Expired, malformed, tampered, or incorrectly signed tokens all return
+    // the same generic 401 response. No token or secret is logged.
+    return unauthorized(response);
   }
 
-  if (!decoded || !decoded.userId) {
-    return response.status(401).json({ message: "Authentication required." });
+  const userId = Number(decoded && decoded.userId);
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    return unauthorized(response);
   }
 
   try {
-    const user = await User.findByPk(decoded.userId);
+    const user = await User.findByPk(userId, {
+      attributes: ["id", "name", "email"],
+    });
 
     if (!user) {
-      return response.status(401).json({ message: "Authentication required." });
+      return unauthorized(response);
     }
 
     request.user = user;
-    next();
+    return next();
   } catch (error) {
     console.error("Authentication lookup failed:", error.name);
     return response.status(500).json({ message: "Unexpected server error." });

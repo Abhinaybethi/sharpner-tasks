@@ -1,83 +1,64 @@
-# Expense Tracker — Secure Signup, Login, and Daily Expense Management
+# Expense Tracker — Authenticated Daily Expenses
+
+A beginner-friendly Expense Tracker built with Node.js, Express, MySQL,
+Sequelize, vanilla JavaScript, HTML5, and CSS3. Users can sign up, log in, add
+daily expenses, view only their own expenses, and delete their own records.
+
+This is an incremental Sharpener assignment. Authentication is JWT-based and
+uses an `HttpOnly` cookie plus CSRF protection. Expense ownership is enforced in
+the database queries, not in the browser.
 
 ## Project overview
 
-This repository contains the complete authentication and daily expense management modules of the Sharpener Expense Tracker application:
+- Signup form with client and server validation.
+- Login with bcrypt password verification and a signed JWT.
+- Protected expense dashboard served outside the public static directory.
+- Add, list, and delete expenses through authenticated REST APIs.
+- MySQL is the source of truth; refreshing the browser reloads expenses.
+- Responsive dashboard for mobile, tablet, and desktop.
+- Automated backend, multi-user security, and frontend source tests.
 
-1. **Signup screen frontend** — HTML5, CSS3, vanilla JavaScript with client-side validation, show/hide password, and responsive design.
-2. **Login screen frontend** — Matching login page with JWT-based authentication, HttpOnly cookies, CSRF protection, and redirect to expense dashboard.
-3. **Expense dashboard frontend** — Protected expense management page with add/delete/render functionality, summary totals, and responsive design.
-4. **Secure authentication backend API** — `POST /user/signup`, `POST /user/login`, `POST /user/logout` with bcrypt password hashing (10 salt rounds), JWT tokens in HttpOnly cookies, and rate limiting.
-5. **Secure expense backend API** — `POST /expense/add-expense`, `GET /expense/get-expenses`, `DELETE /expense/delete-expense/:id` with authentication, authorization, validation, and CSRF protection.
-
-Passwords are never stored in plaintext, never returned in API responses, never logged, and never written to browser storage. JWT tokens are stored in HttpOnly, SameSite cookies.
-
-## Assignment requirements
-
-### Authentication
-- Accept name, email, and password from the frontend signup form.
-- Call `POST /user/signup` and store the user in MySQL with bcrypt-hashed password.
-- Accept email and password from the frontend login form.
-- Call `POST /user/login`, verify credentials with bcrypt.compare(), and issue a signed JWT.
-- Store JWT in an HttpOnly, SameSite cookie (Secure in production with HTTPS).
-- Implement CSRF protection for state-changing authenticated requests.
-- Implement logout that clears the authentication cookie.
-- Return HTTP 401 for unauthenticated requests to protected endpoints.
-- Use the same generic error message for nonexistent accounts and incorrect passwords.
-
-### Expense management
-- Create an expense form collecting amount, description, and category (dropdown).
-- Make the expense application accessible only after successful login.
-- Persist expenses in MySQL and display them in an expense table.
-- Retrieve the authenticated user's previous expenses on page load/refresh.
-- Implement expense deletion with ownership verification.
-- Validate all fields on the backend (amount, description, category).
-- Derive userId exclusively from authenticated identity (never trust frontend-supplied userId).
-- Never allow cross-user expense access or deletion.
-
-### Security
-- Passwords hashed with bcrypt (10 salt rounds).
-- Password hashes never returned in API responses.
-- Credentials never logged.
-- JWT signature and expiration verified.
-- All expense APIs require authentication.
-- User ownership enforced at the database query level.
-- SQL injection prevented via Sequelize parameterized queries.
-- XSS payloads displayed as plain text (textContent, no innerHTML).
-- CSRF protection for cookie-authenticated state-changing requests.
+Detailed theory answers are in
+[`docs/user-authentication.md`](docs/user-authentication.md).
 
 ## Technology stack
 
-- Node.js
+- Node.js 18+
 - Express.js
 - Sequelize ORM
-- MySQL (`mysql2`) via environment variables
+- MySQL and `mysql2`
 - bcryptjs for password hashing
 - jsonwebtoken for JWT authentication
 - dotenv for environment configuration
-- express-rate-limit for rate limiting
+- express-rate-limit for login/signup rate limiting
 - cookie-parser for cookie handling
-- HTML5, CSS3, vanilla JavaScript
+- HTML5, CSS3, vanilla JavaScript, and the Fetch API
 - Node's built-in test runner (`node:test`)
+
+No frontend framework, Docker, MongoDB, AWS, or paid API is used.
 
 ## Folder structure
 
 ```text
 expense-tracker/
 ├── config/
+│   ├── auth.js
 │   └── database.js
 ├── controllers/
-│   ├── user.js
-│   └── expense.js
+│   ├── expense.js
+│   └── user.js
+├── docs/
+│   └── user-authentication.md
 ├── middleware/
 │   ├── authenticate.js
+│   ├── csrf.js
 │   └── rateLimiter.js
 ├── models/
-│   ├── user.js
-│   └── expense.js
+│   ├── expense.js
+│   └── user.js
 ├── routes/
-│   ├── user.js
-│   └── expense.js
+│   ├── expense.js
+│   └── user.js
 ├── views/
 │   └── expense.html
 ├── public/
@@ -92,20 +73,18 @@ expense-tracker/
 │       ├── login.js
 │       └── expense.js
 ├── tests/
-│   └── app.test.js
+│   ├── app.test.js
+│   ├── expense-frontend.test.js
+│   ├── login.test.js
+│   └── validation.test.js
 ├── .env.example
 ├── .gitignore
 ├── app.js
 ├── package.json
-├── package-lock.json
 └── README.md
 ```
 
-The `.env` file (containing real credentials) is excluded from Git.
-
 ## Installation
-
-Requires Node.js 18 or newer and a MySQL server.
 
 ```bash
 cd expense-tracker
@@ -114,24 +93,29 @@ npm install
 
 ## MySQL setup
 
-1. Ensure MySQL is running locally.
-2. Create the database:
+1. Start MySQL locally.
+2. Create the development database:
 
 ```sql
-CREATE DATABASE expense_tracker CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE expense_tracker
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
 ```
 
-3. Create a MySQL user with access to the `expense_tracker` database.
+3. Make sure your MySQL user can create and use the test database
+   `expense_tracker_test`. Tests create it if it does not exist.
 
-## Environment configuration
+The application uses `sequelize.sync()` without `force`. This creates missing
+tables and indexes but does not drop or recreate existing tables. Never add
+`force: true` when working with real data.
 
-Copy `.env.example` to `.env` and fill in your MySQL credentials:
+## Environment variables
+
+Copy `.env.example` to `.env` and edit the values locally:
 
 ```bash
 cp .env.example .env
 ```
-
-Then edit `.env` with your values:
 
 ```env
 PORT=3000
@@ -140,11 +124,26 @@ DB_PORT=3306
 DB_NAME=expense_tracker
 DB_USER=your_mysql_user
 DB_PASSWORD=your_mysql_password
-JWT_SECRET=your_jwt_secret_change_in_production
-JWT_EXPIRES_IN=7d
+JWT_SECRET=replace_with_a_random_secret_at_least_32_characters
+JWT_EXPIRES_IN=1h
 ```
 
-Never commit `.env` — it is excluded from Git via `.gitignore`.
+- `.env` is ignored by Git and must never be committed.
+- `JWT_SECRET` must be unique, at least 32 characters long, and must not be a
+  placeholder. The server refuses to start otherwise.
+- Generate a secret with Node.js if needed:
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
+
+- `NODE_ENV=production` makes the auth cookies `Secure`; production must use
+  HTTPS.
+- Integration tests use `TEST_DB_NAME` (default: `expense_tracker_test`) and do
+  not touch the development database.
+- `AUTH_RATE_LIMIT_MAX` and `AUTH_RATE_LIMIT_WINDOW_MS` override the login,
+  signup, and logout limiter. Defaults are 10 requests per 15 minutes; the test
+  suite raises the maximum so it does not block itself.
 
 ## Running the application
 
@@ -154,26 +153,20 @@ npm start
 
 Open:
 
-```text
-http://localhost:3000/          (signup)
-http://localhost:3000/login     (login)
-http://localhost:3000/expense/dashboard  (protected expense dashboard)
-```
+| Page | URL |
+|---|---|
+| Signup | `http://localhost:3000/` or `http://localhost:3000/signup` |
+| Login | `http://localhost:3000/login` |
+| Protected dashboard | `http://localhost:3000/expense/dashboard` |
 
-Override the port with `process.env.PORT`:
-
-```powershell
-$env:PORT = 4000
-npm start
-```
+After signup, the frontend redirects to `/login`. After login, it redirects to
+the dashboard. An unauthenticated dashboard request receives HTTP 401.
 
 ## API endpoints
 
 ### Authentication
 
 #### `POST /user/signup`
-
-Request:
 
 ```json
 {
@@ -183,18 +176,15 @@ Request:
 }
 ```
 
-Success — `201 Created`:
+Responses:
 
-```json
-{
-  "message": "User created successfully",
-  "user": { "id": 1, "name": "Test User", "email": "test@example.com" }
-}
-```
+- `201` user created
+- `400` validation failure
+- `409` `Email already registered`
+- `429` too many requests
+- `500` safe generic server error
 
 #### `POST /user/login`
-
-Request:
 
 ```json
 {
@@ -203,28 +193,43 @@ Request:
 }
 ```
 
-Success — `200 OK`. Sets HttpOnly `token` (JWT) and `csrf_token` cookies.
+On success (`200`), sets:
 
-```json
-{
-  "message": "Login successful",
-  "user": { "id": 1, "name": "Test User", "email": "test@example.com" }
-}
-```
+- `token`: `HttpOnly`, `SameSite=Lax` JWT cookie.
+- `csrf_token`: readable CSRF cookie.
+
+Both incorrect passwords and unknown emails return the same
+`401 Invalid email or password.` message.
 
 #### `POST /user/logout`
 
-Clears authentication cookies. Success — `200 OK`.
+Clears both authentication cookies and returns `200`.
 
-```json
-{ "message": "Logged out successfully." }
-```
+### Authenticated helpers
 
-### Expense management (all require authentication)
+#### `GET /api/me`
+
+Returns the authenticated user's public profile (`id`, `name`, `email`).
+
+#### `GET /api/csrf-token`
+
+Returns a new CSRF token and stores the same value in the `csrf_token` cookie.
+Use the returned value in the `X-CSRF-Token` header.
+
+### Expenses
+
+All expense endpoints require the JWT cookie.
 
 #### `POST /expense/add-expense`
 
-Request:
+Headers:
+
+```text
+Content-Type: application/json
+X-CSRF-Token: <token from /api/csrf-token or login cookie>
+```
+
+Body:
 
 ```json
 {
@@ -234,181 +239,198 @@ Request:
 }
 ```
 
-Headers: `Content-Type: application/json`, `X-CSRF-Token: <csrf_token>`
+Ownership comes only from `request.user.id`. If a request includes `userId`, it
+is ignored. Success is `201` with the newly created expense. Validation failures
+are `400`; missing/invalid authentication is `401`; CSRF failure is `403`.
 
-Success — `201 Created`:
+Allowed categories: `Food`, `Petrol`, `Salary`, `Shopping`, `Travel`,
+`Utilities`, `Entertainment`, `Healthcare`, `Education`, `Rent`, `Other`.
+`Salary` is treated as an expense category for this assignment, not income.
 
-```json
-{
-  "message": "Expense added successfully.",
-  "expense": { "id": 1, "amount": 250.0, "description": "Lunch", "category": "Food", "date": "..." }
-}
-```
+Amount rules:
+
+- greater than zero
+- at most two decimal places
+- at most `9999999999.99`
+- stored as `DECIMAL(12,2)`
+
+Description rules: required after trimming, at most 255 characters.
 
 #### `GET /expense/get-expenses`
 
-Success — `200 OK`:
-
-```json
-{
-  "message": "Expenses retrieved successfully.",
-  "expenses": [
-    { "id": 1, "amount": 250.0, "description": "Lunch", "category": "Food", "date": "..." }
-  ]
-}
-```
+Returns only the authenticated user's expenses, newest first. A user with no
+expenses receives `{ "expenses": [] }`.
 
 #### `DELETE /expense/delete-expense/:id`
 
-Headers: `X-CSRF-Token: <csrf_token>`
-
-Success — `200 OK`:
-
-```json
-{ "message": "Expense deleted successfully." }
-```
-
-### Rate limiting
-
-Authentication endpoints: 10 requests per 15 minutes per IP.
+Requires `X-CSRF-Token`. Deletes only when both the expense ID and the
+authenticated user ID match. Returns the same `404 Expense not found.` for a
+missing expense and for another user's expense.
 
 ## Database schema
 
-### Table: `users`
+### `users`
 
 | Column | Type | Constraints |
 |---|---|---|
 | `id` | INTEGER | Primary key, auto-increment |
 | `name` | VARCHAR(100) | NOT NULL |
 | `email` | VARCHAR(255) | NOT NULL, UNIQUE |
-| `password` | VARCHAR(255) | NOT NULL (bcrypt hash only) |
-| `createdAt` | DATETIME | NOT NULL |
-| `updatedAt` | DATETIME | NOT NULL |
+| `password` | VARCHAR(255) | NOT NULL, bcrypt hash only |
+| `created_at` | DATETIME | NOT NULL |
+| `updated_at` | DATETIME | NOT NULL |
 
-### Table: `expenses`
+### `expenses`
 
 | Column | Type | Constraints |
 |---|---|---|
 | `id` | INTEGER | Primary key, auto-increment |
-| `amount` | DECIMAL(12,2) | NOT NULL |
+| `amount` | DECIMAL(12,2) | NOT NULL, positive |
 | `description` | VARCHAR(255) | NOT NULL |
 | `category` | VARCHAR(50) | NOT NULL |
-| `userId` | INTEGER | NOT NULL, Foreign Key → users.id |
-| `createdAt` | DATETIME | NOT NULL |
-| `updatedAt` | DATETIME | NOT NULL |
+| `user_id` | INTEGER | NOT NULL, FK → `users.id`, indexed |
+| `created_at` | DATETIME | NOT NULL |
+| `updated_at` | DATETIME | NOT NULL |
 
-### Relationships
+Relationships:
 
-- `User.hasMany(Expense)` — one user can have many expenses
-- `Expense.belongsTo(User)` — each expense belongs to one user
-- Foreign key: `expenses.userId` references `users.id`
-- Index on `user_id` for efficient user-specific queries
-- `ON DELETE CASCADE` — deleting a user removes their expenses
+```js
+User.hasMany(Expense, {
+  foreignKey: { name: "userId", allowNull: false },
+  as: "expenses",
+});
 
-## Authentication flow
+Expense.belongsTo(User, {
+  foreignKey: { name: "userId", allowNull: false },
+  as: "user",
+});
+```
 
-1. User submits login credentials via `/user/login`
-2. Server validates email/password using bcrypt.compare()
-3. On success, server generates a JWT with `userId` as the subject
-4. JWT is stored in an HttpOnly, SameSite cookie (`token`)
-5. CSRF token is stored in a non-HttpOnly cookie (`csrf_token`)
-6. Client is redirected to `/expense/dashboard`
-7. Dashboard request is authenticated via the `token` cookie
-8. JWT signature and expiration are verified on each request
-9. On logout, both cookies are cleared
+- One user has many expenses.
+- Every expense belongs to exactly one user.
+- `expenses.user_id` references `users.id`.
+- `ON DELETE CASCADE` removes expenses if a user is deleted.
+- Existing expense rows are never assigned to arbitrary users. The test suite
+  checks for unowned rows instead of inventing an owner.
+
+## Authentication architecture
+
+1. Signup hashes the password with bcrypt (10 salt rounds). Only the hash is
+   stored.
+2. Login loads the user by normalized email and calls `bcrypt.compare()`.
+3. After a successful comparison, `jwt.sign()` creates a token containing only
+   `{ userId }` plus standard timestamps.
+4. The token is sent in an `HttpOnly`, `SameSite=Lax` cookie. In production the
+   cookie is `Secure`.
+5. CSRF protection uses a `csrf_token` cookie and a matching `X-CSRF-Token`
+   header on state-changing expense requests.
+6. `middleware/authenticate.js` extracts the cookie, calls `jwt.verify()` with
+   `algorithms: ["HS256"]`, checks expiration, loads the user from MySQL, and
+   attaches it to `request.user`.
+7. Missing, malformed, expired, tampered, incorrectly signed, or
+   nonexistent-user tokens all receive HTTP 401.
+8. Logout clears the cookies.
+9. `config/auth.js` validates that `JWT_SECRET` is present, long enough, and not
+   a known placeholder before the server starts.
+
+The protected HTML is in `views/expense.html`, outside `public/`. The dashboard
+route is registered before static middleware, so fetching the HTML file directly
+cannot bypass authentication.
 
 ## Expense management flow
 
-1. User navigates to `/expense/dashboard` (requires authentication)
-2. Dashboard loads, fetches CSRF token, then fetches user's expenses
-3. Expenses are rendered in a table with totals
-4. User adds an expense via the form (validated client and server side)
-5. New expense is persisted to MySQL and appears in the table
-6. User can delete an expense (with confirmation, ownership verified)
-7. On refresh, expenses are re-fetched from the backend
+1. The user logs in and is redirected to `/expense/dashboard`.
+2. The dashboard fetches `/api/me` for the greeting, rotates the CSRF token, and
+   calls `GET /expense/get-expenses`.
+3. Expenses are rendered with safe `textContent` DOM nodes. No user-generated
+   description is inserted with `innerHTML`.
+4. Adding an expense sends only `{ amount, description, category }`. The server
+   derives `userId` from the JWT.
+5. A confirmed expense is added to the existing table immediately; the form
+   resets and totals update.
+6. Deleting asks for confirmation, waits for the backend, then removes the row.
+7. Totals are calculated in integer paise to avoid floating-point drift.
+8. A `401` shows a session-expired message and redirects to login.
 
-## JWT authentication explained
+## Security controls
 
-### What JWT is
-
-JWT (JSON Web Token) is a compact, URL-safe token that contains claims (data) about a user. It consists of three parts: header, payload, and signature. The signature ensures the token hasn't been tampered with.
-
-### Authentication middleware
-
-A middleware function that runs on protected routes. It extracts the JWT from the cookie, verifies its signature using the secret key, checks expiration, looks up the user in the database, and attaches the user to `request.user`. Returns HTTP 401 if any step fails.
-
-### Foreign keys
-
-A foreign key is a column in one table that refers to the primary key of another table. It enforces referential integrity — an expense's `userId` must match an existing user's `id`.
-
-### One-to-many relationships
-
-One user can have many expenses, but each expense belongs to exactly one user. This is modeled with `User.hasMany(Expense)` and `Expense.belongsTo(User)`.
-
-### Sequelize associations
-
-Sequelize ORM associations define relationships between models. `User.hasMany(Expense)` tells Sequelize that users can have multiple expenses. `Expense.belongsTo(User)` tells Sequelize that each expense belongs to a user. Sequelize automatically handles the foreign key (`userId`).
-
-### CRUD operations
-
-- **Create**: `POST /expense/add-expense` — adds a new expense
-- **Read**: `GET /expense/get-expenses` — retrieves user's expenses
-- **Update**: Not implemented yet (future module)
-- **Delete**: `DELETE /expense/delete-expense/:id` — removes an expense
-
-### REST API methods
-
-- `POST` — create a resource (signup, login, add expense)
-- `GET` — retrieve a resource (get expenses, dashboard page)
-- `DELETE` — remove a resource (delete expense)
-
-### Why DECIMAL is preferred for money
-
-FLOAT uses binary floating-point representation, which cannot exactly represent many decimal values (e.g., 0.1 + 0.2 ≠ 0.3 in floating-point). DECIMAL stores exact decimal values, preventing rounding errors in financial calculations.
-
-### Why expenses must be associated with userId
-
-Without userId, there's no way to know which user owns an expense. This would allow any user to see or delete any other user's expenses. The userId foreign key enforces data ownership at the database level.
-
-### How data persists after refreshing the browser
-
-Expenses are stored in MySQL. When the dashboard loads, it fetches expenses from `/expense/get-expenses`, which queries the database for expenses belonging to the authenticated user (identified by the JWT cookie).
-
-### Why frontend authentication alone is insecure
-
-Frontend validation can be bypassed by disabling JavaScript or calling the API directly. The backend must validate every request independently, including checking authentication and authorization.
-
-### How cross-user data access is prevented
-
-All expense queries filter by `userId` from the authenticated JWT, not from request parameters. Even if a frontend sends a forged `userId`, the server ignores it and uses the identity from the verified JWT.
+- bcrypt password hashing; no plaintext passwords or hashes in API responses.
+- JWT signed and verified with an environment secret and `HS256`.
+- Token expiration is enforced.
+- Tokens stored in `HttpOnly` cookies, not `localStorage`.
+- CSRF header/cookie verification for add/delete.
+- Rate limiting on signup/login/logout.
+- Server-side validation for every expense field.
+- Explicit allowlist of request fields; no spreading `request.body` into models.
+- Ownership enforced in `SELECT` and `DELETE` queries.
+- Same 404 for missing and cross-user expenses.
+- Parameterized Sequelize queries protect against SQL injection.
+- Safe DOM rendering protects against XSS in descriptions.
+- Generic 500 responses avoid leaking stack traces or SQL errors.
+- `.env` is ignored; `.env.example` contains only placeholders.
 
 ## Testing
+
+### Frontend/source tests (no MySQL)
+
+```bash
+node --test tests/login.test.js tests/validation.test.js tests/expense-frontend.test.js
+```
+
+### Full suite (requires MySQL credentials in `.env`)
 
 ```bash
 npm test
 ```
 
-Integration tests require a running MySQL instance with credentials configured in `.env`.
+The integration suite:
 
-### Test coverage
+- creates/uses an isolated `expense_tracker_test` database;
+- uses unique emails per run;
+- never issues `DROP DATABASE`, `sync({ force: true })`, or deletes real user
+  data.
 
-- Authentication: signup, login, wrong password, missing/invalid JWT, protected dashboard, logout, CSRF protection
-- Expense API: add, validate (missing/zero/negative amount, invalid category, empty/long description, invalid precision), get expenses, delete, unauthenticated access, CSRF protection
-- Multi-user security: user isolation, cross-user access prevention, forged userId rejection
+Coverage includes:
 
-### Limitations
+- signup, login, wrong password, missing/invalid/expired/tampered/wrongly signed
+  JWTs, nonexistent-user tokens;
+- protected dashboard and direct static-file bypass attempts;
+- logout and CSRF enforcement;
+- add/get/delete expense validation;
+- database schema, DECIMAL precision, foreign key, and index checks;
+- two-user isolation, cross-user read/delete denial, forged `userId` rejection;
+- persistence after a refresh-style re-fetch and an HTTP server restart.
 
-- Integration tests cannot run without MySQL credentials. Configure `.env` with your local MySQL username and password, then run `npm test`.
-- JWT expiration testing requires waiting for token expiry or manipulating system time.
-- Screenshots were not captured because the available browser reported that its window was not visible. No image files are claimed.
-- JWT and persistent sessions are implemented with HttpOnly cookies.
-- Production deployment will require HTTPS to protect cookies and credentials in transit.
+### Screenshots
 
-## GitHub submission
+No screenshots are committed. The available browser environment reported that
+its window was not visible, so no images are claimed.
 
-- **Repository:** https://github.com/Abhinaybethi/sharpner-tasks.git
-- **Branch:** `master`
-- **Commit message:** `feat: add authenticated daily expense management`
+### Videos
+
+The supplied YouTube links returned only titles/site metadata when fetched. The
+implementation follows the written requirements and the project code; no claim
+is made that the videos were watched.
+
+## Known limitations
+
+- This assignment does not implement expense editing, reports, leaderboards,
+  premium memberships, payment gateways, or AWS deployment.
+- Login/successful authentication is cookie-based. A full production deployment
+  must use HTTPS and set `NODE_ENV=production` so cookies are `Secure`.
+- Rate limiting is in-memory per process; a multi-instance deployment would need
+  a shared store such as Redis.
+- CSRF protection is implemented for expense mutations. Logout is not a
+  data-reading operation but could also be CSRF-protected in a future revision.
+- The integration tests require a local MySQL account with permission to use the
+  test database. Without credentials, only frontend/source tests can run.
+- The test suite restarts the HTTP server in-process for persistence testing. It
+  does not restart the operating-system process.
+
+## GitHub repository
+
+- Repository: <https://github.com/Abhinaybethi/sharpner-tasks.git>
+- Branch: `master`
 
 ## License
 

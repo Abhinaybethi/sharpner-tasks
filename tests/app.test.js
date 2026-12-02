@@ -1,42 +1,107 @@
 "use strict";
 
-// MySQL is required for this assignment. Tests connect to the configured
-// MySQL database through environment variables (see .env.example).
-process.env.DB_DIALECT = "mysql";
-process.env.DB_HOST = process.env.DB_HOST || "localhost";
-process.env.DB_PORT = process.env.DB_PORT || "3306";
-process.env.DB_NAME = process.env.DB_NAME || "expense_tracker_test";
-process.env.DB_USER = process.env.DB_USER || "root";
-process.env.DB_PASSWORD = process.env.DB_PASSWORD || "";
-process.env.JWT_SECRET = process.env.JWT_SECRET || "test_jwt_secret_do_not_use_in_production";
-process.env.JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "1h";
+// Load local DB credentials first, then force an isolated test database.
+// This prevents the suite from touching the real expense_tracker database.
+require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.DB_NAME = process.env.TEST_DB_NAME || "expense_tracker_test";
+process.env.JWT_SECRET =
+  process.env.TEST_JWT_SECRET ||
+  "test_only_jwt_secret_at_least_32_characters_long";
+process.env.JWT_EXPIRES_IN = "1h";
+// Many test users sign up and log in from the same IP. Raise the limiter
+// threshold so auth coverage is not blocked by the production default.
+process.env.AUTH_RATE_LIMIT_MAX = "10000";
 
-const { test, before, after, describe, it } = require("node:test");
+const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const http = require("node:http");
+const mysql = require("mysql2/promise");
 const app = require("../app");
-const { sequelize, initializeDatabase, User, Expense } = require("../config/database");
+const { sequelize, initializeDatabase } = require("../config/database");
+const User = require("../models/user");
+const Expense = require("../models/expense");
+
+const TEST_DB_NAME = process.env.DB_NAME;
+const JWT_SECRET = process.env.JWT_SECRET;
+const JWT_ALGORITHM = "HS256";
 
 let server;
 let baseUrl;
 let emailCounter = 0;
+let runId = `${Date.now()}`;
 
-// Cookie-aware fetch helper. Extracts Set-Cookie headers and replays them
-// on subsequent requests so authenticated sessions (HttpOnly cookie) work.
-function createCookieJar() {
-  const cookies = new Map();
+function makeEmail(prefix = "user") {
+  emailCounter += 1;
+  return `${prefix}.${runId}.${emailCounter}@example.com`;
+}
+
+async function ensureTestDatabase() {
+  if (!/^[A-Za-z0-9_]+$/.test(TEST_DB_NAME)) {
+    throw new Error("TEST_DB_NAME may only contain letters, numbers and underscores.");
+  }
+
+  const connectionOptions = {
+    host: process.env.DB_HOST || "localhost",
+    port: Number(process.env.DB_PORT || 3306),
+    user: process.env.DB_USER || "root",
+    password: process.env.DB_PASSWORD || "",
+  };
+
+  try {
+    const existing = await mysql.createConnection({
+      ...connectionOptions,
+      database: TEST_DB_NAME,
+    });
+    await existing.query("SELECT 1");
+    await existing.end();
+    return;
+  } catch (error) {
+    if (error.code !== "ER_BAD_DB_ERROR") {
+      throw error;
+    }
+  }
+
+  const admin = await mysql.createConnection(connectionOptions);
+  try {
+    await admin.query(
+      `CREATE DATABASE IF NOT EXISTS \`${TEST_DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+    );
+  } finally {
+    await admin.end();
+  }
+}
+
+async function startHttpServer() {
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+}
+
+async function stopHttpServer() {
+  if (!server) return;
+
+  await new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+  server = null;
+}
+
+function createCookieJar(initialCookies = {}) {
+  const cookies = new Map(Object.entries(initialCookies));
 
   function addCookiesFromResponse(response) {
-    const setCookie = response.headers.raw()["set-cookie"] || [];
-    for (const cookieHeader of setCookie) {
-      const cookiePart = cookieHeader.split(";")[0];
-      const eqIndex = cookiePart.indexOf("=");
+    const setCookieHeaders =
+      typeof response.headers.getSetCookie === "function"
+        ? response.headers.getSetCookie()
+        : [];
+
+    for (const cookieHeader of setCookieHeaders) {
+      const pair = cookieHeader.split(";")[0];
+      const eqIndex = pair.indexOf("=");
       if (eqIndex === -1) continue;
-      const name = cookiePart.slice(0, eqIndex);
-      const value = cookiePart.slice(eqIndex + 1);
-      cookies.set(name, value);
+      cookies.set(pair.slice(0, eqIndex), pair.slice(eqIndex + 1));
     }
   }
 
@@ -44,9 +109,9 @@ function createCookieJar() {
     const cookieHeader = [...cookies.entries()]
       .map(([name, value]) => `${name}=${value}`)
       .join("; ");
-
     const headers = { ...(options.headers || {}) };
-    if (cookieHeader) {
+
+    if (!headers.Cookie && cookieHeader) {
       headers.Cookie = cookieHeader;
     }
 
@@ -55,47 +120,56 @@ function createCookieJar() {
     return response;
   }
 
-  function getCookie(name) {
-    return cookies.get(name);
-  }
-
-  function clearCookies() {
-    cookies.clear();
-  }
-
-  return { fetchWithCookies, getCookie, clearCookies };
+  return {
+    fetchWithCookies,
+    getCookie(name) {
+      return cookies.get(name);
+    },
+    setCookie(name, value) {
+      cookies.set(name, value);
+    },
+    clearCookies() {
+      cookies.clear();
+    },
+  };
 }
 
-function makeEmail() {
-  emailCounter += 1;
-  return `user${emailCounter}@example.com`;
+function makeJwt(payload, options = {}) {
+  return jwt.sign(payload, options.secret || JWT_SECRET, {
+    expiresIn: options.expiresIn || "1h",
+    algorithm: JWT_ALGORITHM,
+  });
 }
 
 async function signup(jar, body) {
-  const response = await jar.fetchWithCookies(`${baseUrl}/user/signup`, {
+  return jar.fetchWithCookies(`${baseUrl}/user/signup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  return response;
 }
 
 async function login(jar, body) {
-  const response = await jar.fetchWithCookies(`${baseUrl}/user/login`, {
+  return jar.fetchWithCookies(`${baseUrl}/user/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  return response;
 }
 
-async function addExpense(jar, body, skipCsrf = false) {
+async function getCsrfToken(jar) {
+  const response = await jar.fetchWithCookies(`${baseUrl}/api/csrf-token`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.ok(body.csrfToken);
+  return body.csrfToken;
+}
+
+async function addExpense(jar, body, options = {}) {
   const headers = { "Content-Type": "application/json" };
-  if (!skipCsrf) {
-    const csrfToken = jar.getCookie("csrf_token");
-    if (csrfToken) {
-      headers["X-CSRF-Token"] = csrfToken;
-    }
+  const csrfToken = options.csrfToken || (await getCsrfToken(jar));
+  if (options.skipCsrf !== true) {
+    headers["X-CSRF-Token"] = options.wrongCsrf ? "wrong-token" : csrfToken;
   }
 
   return jar.fetchWithCookies(`${baseUrl}/expense/add-expense`, {
@@ -106,19 +180,14 @@ async function addExpense(jar, body, skipCsrf = false) {
 }
 
 async function getExpenses(jar) {
-  return jar.fetchWithCookies(`${baseUrl}/expense/get-expenses`, {
-    method: "GET",
-    headers: { "Content-Type": "application/json" },
-  });
+  return jar.fetchWithCookies(`${baseUrl}/expense/get-expenses`);
 }
 
-async function deleteExpense(jar, id, skipCsrf = false) {
+async function deleteExpense(jar, id, options = {}) {
   const headers = { "Content-Type": "application/json" };
-  if (!skipCsrf) {
-    const csrfToken = jar.getCookie("csrf_token");
-    if (csrfToken) {
-      headers["X-CSRF-Token"] = csrfToken;
-    }
+  const csrfToken = options.csrfToken || (await getCsrfToken(jar));
+  if (options.skipCsrf !== true) {
+    headers["X-CSRF-Token"] = csrfToken;
   }
 
   return jar.fetchWithCookies(`${baseUrl}/expense/delete-expense/${id}`, {
@@ -127,33 +196,104 @@ async function deleteExpense(jar, id, skipCsrf = false) {
   });
 }
 
+async function createLoggedInUser(prefix) {
+  const jar = createCookieJar();
+  const email = makeEmail(prefix);
+  const password = "ExamplePassword123";
+
+  const signupResponse = await signup(jar, {
+    name: `User ${prefix}`,
+    email,
+    password,
+  });
+  assert.equal(signupResponse.status, 201);
+
+  const loginResponse = await login(jar, { email, password });
+  assert.equal(loginResponse.status, 200);
+
+  const user = await User.findOne({ where: { email } });
+  assert.ok(user);
+
+  return { jar, user, email, password };
+}
+
+function tamperPayload(token) {
+  const [header, payload, signature] = token.split(".");
+  const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  data.userId = Number(data.userId) + 1;
+  const tampered = Buffer.from(JSON.stringify(data)).toString("base64url");
+  return `${header}.${tampered}.${signature}`;
+}
+
 before(async () => {
+  await ensureTestDatabase();
   await initializeDatabase();
-  server = app.listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
-  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  await startHttpServer();
 });
 
 after(async () => {
-  if (server) {
-    await new Promise((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-  }
-
+  await stopHttpServer();
   await sequelize.close();
 });
 
-// ── Authentication tests ──
-describe("Authentication", () => {
-  let jar;
+describe("Database schema and relationships", () => {
+  test("expenses table uses DECIMAL amount and required owner columns", async () => {
+    const [columns] = await sequelize.query(`
+      SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, NUMERIC_PRECISION, NUMERIC_SCALE
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'expenses'
+    `);
 
-  before(async () => {
-    jar = createCookieJar();
+    const byName = Object.fromEntries(columns.map((column) => [column.COLUMN_NAME, column]));
+
+    assert.equal(byName.amount.DATA_TYPE, "decimal");
+    assert.equal(Number(byName.amount.NUMERIC_PRECISION), 12);
+    assert.equal(Number(byName.amount.NUMERIC_SCALE), 2);
+    assert.equal(byName.amount.IS_NULLABLE, "NO");
+    assert.equal(byName.description.IS_NULLABLE, "NO");
+    assert.equal(byName.category.IS_NULLABLE, "NO");
+    assert.equal(byName.user_id.IS_NULLABLE, "NO");
   });
 
-  test("POST /user/signup creates a user with a hashed password", async () => {
-    const email = makeEmail();
+  test("expenses.user_id has a foreign key to users.id and an index", async () => {
+    const [foreignKeys] = await sequelize.query(`
+      SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+      FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'expenses'
+        AND COLUMN_NAME = 'user_id'
+        AND REFERENCED_TABLE_NAME IS NOT NULL
+    `);
+
+    assert.equal(foreignKeys.length, 1);
+    assert.equal(foreignKeys[0].REFERENCED_TABLE_NAME, "users");
+    assert.equal(foreignKeys[0].REFERENCED_COLUMN_NAME, "id");
+
+    const [indexes] = await sequelize.query("SHOW INDEX FROM expenses");
+    assert.ok(indexes.some((index) => index.Column_name === "user_id"));
+  });
+
+  test("there are no unowned expenses in the isolated test database", async () => {
+    const [rows] = await sequelize.query(
+      "SELECT COUNT(*) AS unownedCount FROM expenses WHERE user_id IS NULL"
+    );
+    assert.equal(Number(rows[0].unownedCount), 0);
+  });
+
+  test("User and Expense associations are one-to-many", () => {
+    assert.ok(User.associations.expenses);
+    assert.equal(User.associations.expenses.associationType, "HasMany");
+    assert.ok(Expense.associations.user);
+    assert.equal(Expense.associations.user.associationType, "BelongsTo");
+    assert.equal(User.associations.expenses.foreignKey, "userId");
+    assert.equal(Expense.associations.user.foreignKey, "userId");
+  });
+});
+
+describe("Authentication", () => {
+  test("POST /user/signup hashes the password and trims/normalizes input", async () => {
+    const jar = createCookieJar();
+    const email = makeEmail("signup");
     const password = "ExamplePassword123";
 
     const response = await signup(jar, {
@@ -176,16 +316,12 @@ describe("Authentication", () => {
     assert.equal(await bcrypt.compare(password, storedUser.password), true);
   });
 
-  test("POST /user/signup rejects duplicate email", async () => {
-    const email = makeEmail();
-    const body = {
-      name: "First User",
-      email,
-      password: "ExamplePassword123",
-    };
+  test("POST /user/signup rejects duplicate email case-insensitively", async () => {
+    const jar = createCookieJar();
+    const email = makeEmail("duplicate");
+    const body = { name: "First User", email, password: "ExamplePassword123" };
 
-    const first = await signup(jar, body);
-    assert.equal(first.status, 201);
+    assert.equal((await signup(jar, body)).status, 201);
 
     const duplicate = await signup(jar, {
       ...body,
@@ -198,40 +334,35 @@ describe("Authentication", () => {
     assert.equal(duplicateBody.message, "Email already registered");
   });
 
-  test("POST /user/signup reports missing fields", async () => {
-    const response = await signup(jar, {});
-    const body = await response.json();
+  test("POST /user/signup reports missing/invalid fields", async () => {
+    const jar = createCookieJar();
 
-    assert.equal(response.status, 400);
-    assert.equal(body.message, "Name is required.");
+    assert.equal((await signup(jar, {})).status, 400);
+    assert.equal(
+      (
+        await signup(jar, {
+          name: "Test User",
+          email: "not-an-email",
+          password: "ExamplePassword123",
+        })
+      ).status,
+      400
+    );
+    assert.equal(
+      (
+        await signup(jar, {
+          name: "Test User",
+          email: makeEmail("short"),
+          password: "short",
+        })
+      ).status,
+      400
+    );
   });
 
-  test("POST /user/signup reports invalid email", async () => {
-    const response = await signup(jar, {
-      name: "Test User",
-      email: "not-an-email",
-      password: "ExamplePassword123",
-    });
-    const body = await response.json();
-
-    assert.equal(response.status, 400);
-    assert.equal(body.message, "Enter a valid email address.");
-  });
-
-  test("POST /user/signup reports short password", async () => {
-    const response = await signup(jar, {
-      name: "Test User",
-      email: makeEmail(),
-      password: "short",
-    });
-    const body = await response.json();
-
-    assert.equal(response.status, 400);
-    assert.equal(body.message, "Password must be at least 8 characters.");
-  });
-
-  test("POST /user/login returns 200 and sets auth cookie", async () => {
-    const email = makeEmail();
+  test("POST /user/login verifies bcrypt and sets a non-sensitive JWT", async () => {
+    const jar = createCookieJar();
+    const email = makeEmail("login");
     const password = "ExamplePassword123";
 
     await signup(jar, { name: "Login User", email, password });
@@ -248,111 +379,158 @@ describe("Authentication", () => {
     assert.equal(body.user.email, email);
     assert.ok(!JSON.stringify(body).includes(password));
 
-    // Auth cookie should be set
-    assert.ok(jar.getCookie("token"), "Auth cookie 'token' should be set");
-    assert.ok(jar.getCookie("csrf_token"), "CSRF cookie should be set");
+    const token = jar.getCookie("token");
+    assert.ok(token);
+    assert.ok(jar.getCookie("csrf_token"));
+
+    const decoded = jwt.verify(token, JWT_SECRET, {
+      algorithms: [JWT_ALGORITHM],
+    });
+    assert.equal(decoded.userId, body.user.id);
+    assert.equal(decoded.password, undefined);
+    assert.equal(decoded.email, undefined);
+    assert.ok(decoded.exp > decoded.iat);
   });
 
-  test("POST /user/login returns 401 when password is wrong", async () => {
-    const email = makeEmail();
+  test("POST /user/login rejects incorrect credentials without a token", async () => {
+    const jar = createCookieJar();
+    const email = makeEmail("wrongpass");
+    await signup(jar, { name: "Wrong Pass", email, password: "CorrectPass123" });
 
-    await signup(jar, { name: "Wrong Pass User", email, password: "CorrectPass123" });
+    const wrongPassword = await login(jar, {
+      email,
+      password: "WrongPass123",
+    });
+    assert.equal(wrongPassword.status, 401);
+    assert.equal((await wrongPassword.json()).message, "Invalid email or password.");
+    assert.equal(jar.getCookie("token"), undefined);
 
-    const response = await login(jar, { email, password: "WrongPass123" });
-    const body = await response.json();
-
-    assert.equal(response.status, 401);
-    assert.equal(body.message, "Invalid email or password.");
-  });
-
-  test("POST /user/login returns 401 for unregistered email (generic message)", async () => {
-    const response = await login(jar, {
-      email: makeEmail(),
+    const unknownEmail = await login(jar, {
+      email: makeEmail("unknown"),
       password: "anypassword123",
     });
-    const body = await response.json();
-
-    assert.equal(response.status, 401);
-    assert.equal(body.message, "Invalid email or password.");
+    assert.equal(unknownEmail.status, 401);
+    assert.equal((await unknownEmail.json()).message, "Invalid email or password.");
+    assert.equal(jar.getCookie("token"), undefined);
   });
 
   test("POST /user/login validates required fields", async () => {
+    const jar = createCookieJar();
     const missing = await login(jar, {});
-    const missingBody = await missing.json();
-
     assert.equal(missing.status, 400);
-    assert.equal(missingBody.message, "Email is required.");
+    assert.equal((await missing.json()).message, "Email is required.");
 
-    const noPassword = await login(jar, { email: makeEmail() });
-    const noPasswordBody = await noPassword.json();
-
+    const noPassword = await login(jar, { email: makeEmail("nopass") });
     assert.equal(noPassword.status, 400);
-    assert.equal(noPasswordBody.message, "Password is required.");
+    assert.equal((await noPassword.json()).message, "Password is required.");
   });
 
-  test("GET /expense/dashboard rejects missing JWT", async () => {
-    const clearJar = createCookieJar();
-    const response = await clearJar.fetchWithCookies(
-      `${baseUrl}/expense/dashboard`
-    );
+  test("protected dashboard rejects missing JWT", async () => {
+    const jar = createCookieJar();
+    const response = await jar.fetchWithCookies(`${baseUrl}/expense/dashboard`);
     assert.equal(response.status, 401);
   });
 
-  test("GET /expense/dashboard rejects invalid JWT", async () => {
-    const clearJar = createCookieJar();
-    clearJar.fetchWithCookies(`${baseUrl}/expense/dashboard`, {
-      headers: { Cookie: "token=invalid.jwt.token" },
-    });
-    // Re-fetch to set cookies
-    await clearJar.fetchWithCookies(`${baseUrl}/expense/dashboard`, {
-      headers: { Cookie: "token=invalid.jwt.token" },
-    });
-    // The above sets the cookie, now make the actual request
-    const resp = await clearJar.fetchWithCookies(`${baseUrl}/expense/dashboard`);
-    assert.equal(resp.status, 401);
+  test("protected dashboard rejects malformed, expired, tampered, and wrongly signed JWTs", async () => {
+    const { user } = await createLoggedInUser("jwtcases");
+    const validToken = makeJwt({ userId: user.id });
+
+    const cases = [
+      "not-a-jwt",
+      makeJwt({ userId: user.id }, { expiresIn: "-1h" }),
+      tamperPayload(validToken),
+      makeJwt({ userId: user.id }, { secret: "different_secret_with_32_characters_min" }),
+    ];
+
+    for (const token of cases) {
+      const jar = createCookieJar({ token });
+      const response = await jar.fetchWithCookies(`${baseUrl}/expense/dashboard`);
+      assert.equal(response.status, 401);
+    }
   });
 
-  test("POST /user/logout clears auth cookie", async () => {
-    const email = makeEmail();
-    await signup(jar, { name: "Logout User", email, password: "ExamplePassword123" });
-    await login(jar, { email, password: "ExamplePassword123" });
+  test("JWT for a nonexistent user is rejected", async () => {
+    const jar = createCookieJar({ token: makeJwt({ userId: 2147483647 }) });
+    const response = await jar.fetchWithCookies(`${baseUrl}/expense/dashboard`);
+    assert.equal(response.status, 401);
+  });
 
+  test("valid JWT can access the protected dashboard", async () => {
+    const { jar } = await createLoggedInUser("dashboard");
+    const response = await jar.fetchWithCookies(`${baseUrl}/expense/dashboard`);
+    const html = await response.text();
+
+    assert.equal(response.status, 200);
+    assert.match(html, /Expense Tracker/);
+    assert.match(html, /Your Expenses/);
+  });
+
+  test("static middleware cannot bypass dashboard authentication", async () => {
+    const jar = createCookieJar();
+
+    for (const path of ["/expense.html", "/views/expense.html"]) {
+      const response = await jar.fetchWithCookies(`${baseUrl}${path}`);
+      assert.equal(response.status, 404);
+    }
+  });
+
+  test("POST /user/logout clears auth cookies and revokes cookie-based access", async () => {
+    const { jar } = await createLoggedInUser("logout");
     assert.ok(jar.getCookie("token"));
 
     const response = await jar.fetchWithCookies(`${baseUrl}/user/logout`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
     });
-
     assert.equal(response.status, 200);
 
-    // After logout, dashboard should reject
-    const dashboardResp = await jar.fetchWithCookies(`${baseUrl}/expense/dashboard`);
-    assert.equal(dashboardResp.status, 401);
+    assert.equal(jar.getCookie("token"), "");
+    assert.equal(jar.getCookie("csrf_token"), "");
+
+    const dashboard = await jar.fetchWithCookies(`${baseUrl}/expense/dashboard`);
+    assert.equal(dashboard.status, 401);
+  });
+
+  test("CSRF endpoint returns the same token it stores, and CSRF is enforced", async () => {
+    const { jar } = await createLoggedInUser("csrf");
+    const csrfToken = await getCsrfToken(jar);
+
+    assert.equal(jar.getCookie("csrf_token"), csrfToken);
+
+    const rejected = await addExpense(
+      jar,
+      { amount: "10.00", description: "No CSRF", category: "Food" },
+      { skipCsrf: true }
+    );
+    assert.equal(rejected.status, 403);
+    assert.equal((await rejected.json()).message, "CSRF token mismatch.");
+
+    const wrong = await addExpense(
+      jar,
+      { amount: "10.00", description: "Wrong CSRF", category: "Food" },
+      { wrongCsrf: true }
+    );
+    assert.equal(wrong.status, 403);
+
+    const accepted = await addExpense(jar, {
+      amount: "10.00",
+      description: "Correct CSRF",
+      category: "Food",
+    });
+    assert.equal(accepted.status, 201);
   });
 });
 
-// ── Expense API tests ──
 describe("Expense API", () => {
   let jar;
-  let authCookieHeader;
+  let user;
 
   before(async () => {
-    jar = createCookieJar();
-
-    // Sign up and login to get auth cookies
-    const email = makeEmail();
-    await signup(jar, { name: "Expense User", email, password: "ExamplePassword123" });
-    const loginResp = await login(jar, { email, password: "ExamplePassword123" });
-    assert.equal(loginResp.status, 200);
-
-    authCookieHeader = [...jar.fetchWithCookies.toString()]
-      .filter((c) => c[0] === "token" || c[0] === "csrf_token")
-      .map(([name, value]) => `${name}=${value}`)
-      .join("; ");
+    const created = await createLoggedInUser("expense");
+    jar = created.jar;
+    user = created.user;
   });
 
-  test("POST /expense/add-expense creates a valid expense", async () => {
+  test("POST /expense/add-expense persists an expense for the authenticated user", async () => {
     const response = await addExpense(jar, {
       amount: "250.00",
       description: "Lunch",
@@ -362,326 +540,319 @@ describe("Expense API", () => {
 
     assert.equal(response.status, 201);
     assert.equal(body.message, "Expense added successfully.");
-    assert.ok(body.expense);
-    assert.equal(body.expense.amount, 250.0);
+    assert.equal(body.expense.amount, 250);
     assert.equal(body.expense.description, "Lunch");
     assert.equal(body.expense.category, "Food");
+    assert.equal(body.expense.userId, undefined);
+
+    const stored = await Expense.findByPk(body.expense.id);
+    assert.ok(stored);
+    assert.equal(stored.userId, user.id);
+    assert.equal(Number(stored.amount), 250);
   });
 
-  test("POST /expense/add-expense rejects missing amount", async () => {
-    const response = await addExpense(jar, {
-      description: "No amount",
-      category: "Food",
+  test("POST /expense/add-expense validates amount", async () => {
+    const cases = [
+      [{ description: "Missing", category: "Food" }, "Amount is required."],
+      [
+        { amount: "0.00", description: "Zero", category: "Food" },
+        "Amount must be greater than zero.",
+      ],
+      [
+        { amount: "-50.00", description: "Negative", category: "Food" },
+        "Amount must be a positive number with up to two decimal places.",
+      ],
+      [
+        { amount: "10.123", description: "Precision", category: "Food" },
+        "Amount must be a positive number with up to two decimal places.",
+      ],
+      [
+        { amount: "999999999999.99", description: "Too large", category: "Food" },
+        "Amount is too large.",
+      ],
+    ];
+
+    for (const [payload, expectedMessage] of cases) {
+      const response = await addExpense(jar, payload);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).message, expectedMessage);
+    }
+  });
+
+  test("POST /expense/add-expense validates description and category", async () => {
+    const cases = [
+      [
+        { amount: "10.00", description: "", category: "Food" },
+        "Description is required.",
+      ],
+      [
+        {
+          amount: "10.00",
+          description: "a".repeat(256),
+          category: "Food",
+        },
+        "Description must be at most 255 characters.",
+      ],
+      [
+        { amount: "10.00", description: "Bad category", category: "Nope" },
+        "Invalid category selected.",
+      ],
+      [
+        { amount: "10.00", description: "Missing category" },
+        "Category is required.",
+      ],
+    ];
+
+    for (const [payload, expectedMessage] of cases) {
+      const response = await addExpense(jar, payload);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).message, expectedMessage);
+    }
+  });
+
+  test("GET /expense/get-expenses returns only this user's expenses newest first", async () => {
+    await addExpense(jar, {
+      amount: "20.00",
+      description: "Newest expense",
+      category: "Travel",
     });
-    const body = await response.json();
 
-    assert.equal(response.status, 400);
-    assert.equal(body.message, "Amount is required.");
-  });
-
-  test("POST /expense/add-expense rejects zero amount", async () => {
-    const response = await addExpense(jar, {
-      amount: "0.00",
-      description: "Zero amount",
-      category: "Food",
-    });
-    const body = await response.json();
-
-    assert.equal(response.status, 400);
-    assert.equal(body.message, "Amount must be greater than zero.");
-  });
-
-  test("POST /expense/add-expense rejects negative amount", async () => {
-    const response = await addExpense(jar, {
-      amount: "-50.00",
-      description: "Negative",
-      category: "Food",
-    });
-    const body = await response.json();
-
-    assert.equal(response.status, 400);
-  });
-
-  test("POST /expense/add-expense rejects invalid category", async () => {
-    const response = await addExpense(jar, {
-      amount: "10.00",
-      description: "Bad category",
-      category: "InvalidCategory",
-    });
-    const body = await response.json();
-
-    assert.equal(response.status, 400);
-    assert.equal(body.message, "Invalid category selected.");
-  });
-
-  test("POST /expense/add-expense rejects empty description", async () => {
-    const response = await addExpense(jar, {
-      amount: "10.00",
-      description: "",
-      category: "Food",
-    });
-    const body = await response.json();
-
-    assert.equal(response.status, 400);
-    assert.equal(body.message, "Description is required.");
-  });
-
-  test("POST /expense/add-expense rejects excessively long description", async () => {
-    const response = await addExpense(jar, {
-      amount: "10.00",
-      description: "a".repeat(300),
-      category: "Food",
-    });
-    const body = await response.json();
-
-    assert.equal(response.status, 400);
-  });
-
-  test("POST /expense/add-expense rejects invalid decimal precision", async () => {
-    const response = await addExpense(jar, {
-      amount: "10.123",
-      description: "Too many decimals",
-      category: "Food",
-    });
-    const body = await response.json();
-
-    assert.equal(response.status, 400);
-  });
-
-  test("GET /expense/get-expenses retrieves user expenses", async () => {
     const response = await getExpenses(jar);
     const body = await response.json();
 
     assert.equal(response.status, 200);
     assert.ok(Array.isArray(body.expenses));
-    assert.ok(body.expenses.length >= 1);
-    assert.equal(body.expenses[0].description, "Lunch");
+    assert.ok(body.expenses.length >= 2);
+    assert.equal(body.expenses[0].description, "Newest expense");
+
+    const stored = await Expense.findAll({ where: { userId: user.id } });
+    assert.equal(body.expenses.length, stored.length);
   });
 
-  test("DELETE /expense/delete-expense/:id deletes an existing expense", async () => {
-    // First add an expense to delete
-    const addResp = await addExpense(jar, {
+  test("GET /expense/get-expenses returns an empty array for a new user", async () => {
+    const { jar: freshJar } = await createLoggedInUser("empty");
+    const response = await getExpenses(freshJar);
+    const body = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(body.expenses, []);
+  });
+
+  test("DELETE /expense/delete-expense/:id deletes only the owner's expense", async () => {
+    const addResponse = await addExpense(jar, {
       amount: "100.00",
       description: "To be deleted",
       category: "Travel",
     });
-    const addBody = await addResp.json();
+    const addBody = await addResponse.json();
     const expenseId = addBody.expense.id;
 
-    const deleteResp = await deleteExpense(jar, expenseId);
-    const deleteBody = await deleteResp.json();
-
-    assert.equal(deleteResp.status, 200);
-    assert.equal(deleteBody.message, "Expense deleted successfully.");
-
-    // Verify it's gone
-    const getResp = await getExpenses(jar);
-    const getBody = await getResp.json();
-    assert.ok(!getBody.expenses.some((e) => e.id === expenseId));
-  });
-
-  test("DELETE /expense/delete-expense/:id returns 404 for nonexistent expense", async () => {
-    const response = await deleteExpense(jar, 999999);
-    const body = await response.json();
-
-    assert.equal(response.status, 404);
-    assert.equal(body.message, "Expense not found.");
-  });
-
-  test("POST /expense/add-expense rejects unauthenticated requests", async () => {
-    const clearJar = createCookieJar();
-    const response = await clearJar.fetchWithCookies(
-      `${baseUrl}/expense/add-expense`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amount: "10.00",
-          description: "No auth",
-          category: "Food",
-        }),
-      }
-    );
-
-    assert.equal(response.status, 401);
-  });
-
-  test("GET /expense/get-expenses rejects unauthenticated requests", async () => {
-    const clearJar = createCookieJar();
-    const response = await clearJar.fetchWithCookies(
-      `${baseUrl}/expense/get-expenses`
-    );
-
-    assert.equal(response.status, 401);
-  });
-
-  test("DELETE /expense/delete-expense/:id rejects unauthenticated requests", async () => {
-    const clearJar = createCookieJar();
-    const response = await clearJar.fetchWithCookies(
-      `${baseUrl}/expense/delete-expense/1`,
-      { method: "DELETE" }
-    );
-
-    assert.equal(response.status, 401);
-  });
-
-  test("CSRF protection rejects state-changing request without token", async () => {
-    const clearJar = createCookieJar();
-    const email = makeEmail();
-    await signup(clearJar, { name: "CSRF User", email, password: "ExamplePassword123" });
-    await login(clearJar, { email, password: "ExamplePassword123" });
-
-    // No X-CSRF-Token header
-    const response = await clearJar.fetchWithCookies(
-      `${baseUrl}/expense/add-expense`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amount: "10.00",
-          description: "No CSRF",
-          category: "Food",
-        }),
-      }
-    );
-
-    assert.equal(response.status, 403);
+    const deleteResponse = await deleteExpense(jar, expenseId);
+    assert.equal(deleteResponse.status, 200);
     assert.equal(
-      (await response.json()).message,
-      "CSRF token mismatch."
+      (await deleteResponse.json()).message,
+      "Expense deleted successfully."
+    );
+    assert.equal(await Expense.count({ where: { id: expenseId } }), 0);
+  });
+
+  test("DELETE returns 404 for nonexistent and invalid IDs", async () => {
+    const missing = await deleteExpense(jar, 99999999);
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).message, "Expense not found.");
+
+    const invalid = await deleteExpense(jar, "not-a-number");
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).message, "Invalid expense ID.");
+  });
+
+  test("unauthenticated expense requests return 401", async () => {
+    const anonymous = createCookieJar();
+
+    assert.equal(
+      (
+        await anonymous.fetchWithCookies(`${baseUrl}/expense/get-expenses`)
+      ).status,
+      401
+    );
+    assert.equal(
+      (
+        await anonymous.fetchWithCookies(`${baseUrl}/expense/add-expense`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            amount: "10.00",
+            description: "No auth",
+            category: "Food",
+          }),
+        })
+      ).status,
+      401
+    );
+    assert.equal(
+      (
+        await anonymous.fetchWithCookies(
+          `${baseUrl}/expense/delete-expense/1`,
+          { method: "DELETE" }
+        )
+      ).status,
+      401
     );
   });
 });
 
-// ── Multi-user security tests ──
 describe("Multi-user security", () => {
   let jarA;
   let jarB;
+  let userA;
+  let userB;
   let userAExpenses = [];
   let userBExpenses = [];
 
   before(async () => {
-    jarA = createCookieJar();
-    jarB = createCookieJar();
+    const a = await createLoggedInUser("usera");
+    const b = await createLoggedInUser("userb");
+    jarA = a.jar;
+    jarB = b.jar;
+    userA = a.user;
+    userB = b.user;
 
-    // User A signs up
-    await signup(jarA, {
-      name: "User A",
-      email: "usera@example.com",
-      password: "PassA12345",
-    });
-    await login(jarA, { email: "usera@example.com", password: "PassA12345" });
-
-    // User B signs up
-    await signup(jarB, {
-      name: "User B",
-      email: "userb@example.com",
-      password: "PassB12345",
-    });
-    await login(jarB, { email: "userb@example.com", password: "PassB12345" });
-
-    // User A creates expenses
-    for (const exp of [
+    for (const payload of [
       { amount: "50.00", description: "A Food", category: "Food" },
       { amount: "100.00", description: "A Travel", category: "Travel" },
     ]) {
-      const resp = await addExpense(jarA, exp);
-      const body = await resp.json();
-      userAExpenses.push(body.expense);
+      const response = await addExpense(jarA, payload);
+      assert.equal(response.status, 201);
+      userAExpenses.push((await response.json()).expense);
     }
 
-    // User B creates expenses
-    for (const exp of [
+    for (const payload of [
       { amount: "75.00", description: "B Shopping", category: "Shopping" },
       { amount: "200.00", description: "B Rent", category: "Rent" },
     ]) {
-      const resp = await addExpense(jarB, exp);
-      const body = await resp.json();
-      userBExpenses.push(body.expense);
+      const response = await addExpense(jarB, payload);
+      assert.equal(response.status, 201);
+      userBExpenses.push((await response.json()).expense);
     }
   });
 
-  test("User A cannot retrieve User B's expenses", async () => {
+  test("database rows belong to the correct users", async () => {
+    const rowA = await Expense.findByPk(userAExpenses[0].id);
+    const rowB = await Expense.findByPk(userBExpenses[0].id);
+
+    assert.equal(rowA.userId, userA.id);
+    assert.equal(rowB.userId, userB.id);
+    assert.notEqual(rowA.userId, rowB.userId);
+  });
+
+  test("User A retrieves only User A's expenses", async () => {
     const response = await getExpenses(jarA);
     const body = await response.json();
 
     assert.equal(response.status, 200);
-    for (const expense of body.expenses) {
-      assert.notEqual(expense.description, "B Shopping");
-      assert.notEqual(expense.description, "B Rent");
-    }
+    assert.ok(body.expenses.some((expense) => expense.description === "A Food"));
+    assert.ok(!body.expenses.some((expense) => expense.description === "B Shopping"));
+    assert.ok(!body.expenses.some((expense) => expense.description === "B Rent"));
   });
 
-  test("User B cannot retrieve User A's expenses", async () => {
+  test("User B retrieves only User B's expenses", async () => {
     const response = await getExpenses(jarB);
     const body = await response.json();
 
     assert.equal(response.status, 200);
-    for (const expense of body.expenses) {
-      assert.notEqual(expense.description, "A Food");
-      assert.notEqual(expense.description, "A Travel");
-    }
+    assert.ok(body.expenses.some((expense) => expense.description === "B Shopping"));
+    assert.ok(!body.expenses.some((expense) => expense.description === "A Food"));
+    assert.ok(!body.expenses.some((expense) => expense.description === "A Travel"));
   });
 
-  test("User A cannot delete User B's expenses", async () => {
+  test("User A cannot delete User B's expense; B's row remains", async () => {
     const expenseId = userBExpenses[0].id;
     const response = await deleteExpense(jarA, expenseId);
-    const body = await response.json();
 
     assert.equal(response.status, 404);
-    assert.equal(body.message, "Expense not found.");
-
-    // Verify User B's expense still exists
-    const getResp = await getExpenses(jarB);
-    const getBody = await getResp.json();
-    assert.ok(getBody.expenses.some((e) => e.id === expenseId));
+    assert.equal((await response.json()).message, "Expense not found.");
+    assert.equal(await Expense.count({ where: { id: expenseId } }), 1);
   });
 
-  test("User B cannot delete User A's expenses", async () => {
+  test("User B cannot delete User A's expense; A's row remains", async () => {
     const expenseId = userAExpenses[0].id;
     const response = await deleteExpense(jarB, expenseId);
-    const body = await response.json();
 
     assert.equal(response.status, 404);
-    assert.equal(body.message, "Expense not found.");
-
-    // Verify User A's expense still exists
-    const getResp = await getExpenses(jarA);
-    const getBody = await getResp.json();
-    assert.ok(getBody.expenses.some((e) => e.id === expenseId));
+    assert.equal((await response.json()).message, "Expense not found.");
+    assert.equal(await Expense.count({ where: { id: expenseId } }), 1);
   });
 
-  test("Forged userId cannot override authenticated identity", async () => {
-    // Even if we send userId in the body, the server ignores it and uses
-    // the authenticated user's ID from the JWT.
-    const response = await jarA.fetchWithCookies(
-      `${baseUrl}/expense/add-expense`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": jarA.getCookie("csrf_token"),
-        },
-        body: JSON.stringify({
-          amount: "10.00",
-          description: "Forged userId",
-          category: "Food",
-          userId: 999999,
-        }),
-      }
+  test("a forged userId cannot override the authenticated identity", async () => {
+    const response = await addExpense(jarA, {
+      amount: "10.00",
+      description: "Forged userId",
+      category: "Food",
+      userId: userB.id,
+    });
+    assert.equal(response.status, 201);
+
+    const body = await response.json();
+    const stored = await Expense.findByPk(body.expense.id);
+    assert.equal(stored.userId, userA.id);
+    assert.notEqual(stored.userId, userB.id);
+
+    const userBResponse = await getExpenses(jarB);
+    const userBBody = await userBResponse.json();
+    assert.ok(
+      !userBBody.expenses.some((expense) => expense.description === "Forged userId")
+    );
+  });
+
+  test("users can delete their own expenses", async () => {
+    const ownA = await addExpense(jarA, {
+      amount: "5.00",
+      description: "A own delete",
+      category: "Other",
+    });
+    const ownABody = await ownA.json();
+    assert.equal((await deleteExpense(jarA, ownABody.expense.id)).status, 200);
+
+    const ownB = await addExpense(jarB, {
+      amount: "6.00",
+      description: "B own delete",
+      category: "Other",
+    });
+    const ownBBody = await ownB.json();
+    assert.equal((await deleteExpense(jarB, ownBBody.expense.id)).status, 200);
+  });
+});
+
+describe("Persistence", () => {
+  test("expenses survive a refresh-style re-fetch and an HTTP server restart", async () => {
+    const { jar, user } = await createLoggedInUser("persistence");
+
+    const addResponse = await addExpense(jar, {
+      amount: "321.45",
+      description: "Persistent expense",
+      category: "Utilities",
+    });
+    assert.equal(addResponse.status, 201);
+
+    const refreshResponse = await getExpenses(jar);
+    const refreshBody = await refreshResponse.json();
+    assert.ok(
+      refreshBody.expenses.some(
+        (expense) => expense.description === "Persistent expense"
+      )
     );
 
-    assert.equal(response.status, 201);
-    const body = await response.json();
-    assert.equal(body.expense.description, "Forged userId");
+    await stopHttpServer();
+    await startHttpServer();
 
-    // Verify it's associated with User A, not the forged ID
-    const getResp = await getExpenses(jarA);
-    const getBody = await getResp.json();
-    assert.ok(getBody.expenses.some((e) => e.description === "Forged userId"));
+    const afterRestart = await getExpenses(jar);
+    const afterRestartBody = await afterRestart.json();
+    const persisted = afterRestartBody.expenses.find(
+      (expense) => expense.description === "Persistent expense"
+    );
 
-    const getRespB = await getExpenses(jarB);
-    const getBodyB = await getRespB.json();
-    assert.ok(!getBodyB.expenses.some((e) => e.description === "Forged userId"));
+    assert.ok(persisted);
+    const stored = await Expense.findByPk(persisted.id);
+    assert.equal(stored.userId, user.id);
   });
 });

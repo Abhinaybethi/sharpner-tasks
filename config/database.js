@@ -19,10 +19,11 @@ const sequelize = new Sequelize(
 async function initializeDatabase() {
   await sequelize.authenticate();
 
-  // Import models here to avoid circular dependencies.
+  // Import models here to avoid circular dependencies. Paths are relative to
+  // this config directory, so the models live one level up.
   // This establishes Sequelize associations (User.hasMany(Expense), etc.).
-  require("./models/user");
-  require("./models/expense");
+  require("../models/user");
+  require("../models/expense");
 
   await sequelize.sync();
 }

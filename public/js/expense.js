@@ -2,9 +2,11 @@
 
 const EXPENSE_ADD_ENDPOINT = "/expense/add-expense";
 const EXPENSE_GET_ENDPOINT = "/expense/get-expenses";
-const EXPENSE_DELETE_ENDPOINT = (id) => `/expense/delete-expense/${id}`;
+const EXPENSE_DELETE_ENDPOINT = (id) =>
+  `/expense/delete-expense/${encodeURIComponent(id)}`;
 const CSRF_TOKEN_ENDPOINT = "/api/csrf-token";
 const LOGOUT_ENDPOINT = "/user/logout";
+const ME_ENDPOINT = "/api/me";
 
 const ALLOWED_CATEGORIES = [
   "Food",
@@ -21,32 +23,39 @@ const ALLOWED_CATEGORIES = [
 ];
 
 let csrfToken = null;
+let expenses = [];
 
-/** DOM elements */
-const form = document.getElementById("expense-form");
-const amountInput = document.getElementById("expense-amount");
-const descriptionInput = document.getElementById("expense-description");
-const categorySelect = document.getElementById("expense-category");
-const submitButton = document.getElementById("expense-submit");
-const submitLabel = document.getElementById("expense-submit-label");
-const status = document.getElementById("expense-status");
-const tableBody = document.getElementById("expense-table-body");
-const emptyState = document.getElementById("empty-state");
-const totalAmountEl = document.getElementById("total-amount");
-const transactionCountEl = document.getElementById("transaction-count");
-const userNameEl = document.getElementById("user-name");
-const logoutButton = document.getElementById("logout-button");
+/** DOM elements (guarded so pure helpers can be tested in Node). */
+const hasDom = typeof document !== "undefined";
+const byId = (id) => (hasDom ? document.getElementById(id) : null);
+
+const form = byId("expense-form");
+const amountInput = byId("expense-amount");
+const descriptionInput = byId("expense-description");
+const categorySelect = byId("expense-category");
+const submitButton = byId("expense-submit");
+const submitLabel = byId("expense-submit-label");
+const status = byId("expense-status");
+const tableBody = byId("expense-table-body");
+const emptyState = byId("empty-state");
+const totalAmountEl = byId("total-amount");
+const transactionCountEl = byId("transaction-count");
+const userNameEl = byId("user-name");
+const logoutButton = byId("logout-button");
 
 function setFieldError(fieldName, message) {
   const map = {
-    amount: { input: amountInput, error: document.getElementById("amount-error") },
+    amount: {
+      input: amountInput,
+      error: byId("amount-error"),
+    },
     description: {
       input: descriptionInput,
-      error: document.getElementById("description-error"),
+      error: byId("description-error"),
     },
     category: {
       input: categorySelect,
-      error: document.getElementById("category-error"),
+      error: byId("category-error"),
     },
   };
 
@@ -58,7 +67,9 @@ function setFieldError(fieldName, message) {
 }
 
 function clearFieldErrors() {
-  ["amount", "description", "category"].forEach(setFieldError);
+  ["amount", "description", "category"].forEach((fieldName) =>
+    setFieldError(fieldName, "")
+  );
 }
 
 function setStatus(message, type) {
@@ -83,6 +94,16 @@ function setFormBusy(isBusy) {
   submitLabel.textContent = isBusy ? "Adding…" : "Add Expense";
 }
 
+function readCookie(name) {
+  const prefix = `${name}=`;
+  const found = document.cookie
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(prefix));
+
+  return found ? decodeURIComponent(found.slice(prefix.length)) : null;
+}
+
 async function fetchCsrfToken() {
   try {
     const response = await fetch(CSRF_TOKEN_ENDPOINT, {
@@ -92,16 +113,34 @@ async function fetchCsrfToken() {
 
     if (response.ok) {
       const data = await response.json();
-      csrfToken = data.csrfToken || null;
+      csrfToken = data.csrfToken || readCookie("csrf_token");
+    } else {
+      csrfToken = readCookie("csrf_token");
     }
   } catch {
-    // CSRF token fetch failure is non-fatal; state-changing requests will
-    // fail with 403 if the token is missing, which is handled there.
+    // Fall back to the readable cookie; state-changing requests will still
+    // fail with 403 if the token is unavailable.
+    csrfToken = readCookie("csrf_token");
   }
+
+  return csrfToken;
 }
 
-function formatCurrency(amount) {
-  return `₹${Number(amount).toFixed(2)}`;
+function authHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  if (csrfToken) {
+    headers["X-CSRF-Token"] = csrfToken;
+  }
+  return headers;
+}
+
+function formatCurrencyFromPaise(totalPaise) {
+  const rupees = totalPaise / 100;
+  return `₹${rupees.toFixed(2)}`;
+}
+
+function toPaise(amount) {
+  return Math.round(Number(amount) * 100);
 }
 
 function formatDate(isoString) {
@@ -112,73 +151,65 @@ function formatDate(isoString) {
   });
 }
 
-function escapeHtml(text) {
-  const div = document.createElement("div");
-  div.textContent = text;
-  return div.innerHTML;
+/** Creates a row using safe DOM text nodes only. */
+function renderExpense(expense) {
+  const row = document.createElement("tr");
+
+  const amountCell = document.createElement("td");
+  amountCell.className = "amount";
+  amountCell.textContent = formatCurrencyFromPaise(toPaise(expense.amount));
+
+  const descCell = document.createElement("td");
+  descCell.textContent = expense.description;
+
+  const catCell = document.createElement("td");
+  catCell.textContent = expense.category;
+
+  const dateCell = document.createElement("td");
+  dateCell.textContent = formatDate(expense.date);
+
+  const deleteCell = document.createElement("td");
+  deleteCell.className = "delete-cell";
+
+  const deleteButton = document.createElement("button");
+  deleteButton.type = "button";
+  deleteButton.className = "delete-button";
+  deleteButton.textContent = "Delete";
+  deleteButton.setAttribute("aria-label", `Delete ${expense.description}`);
+  deleteButton.addEventListener("click", () => handleDeleteExpense(expense.id));
+
+  deleteCell.appendChild(deleteButton);
+
+  row.append(amountCell, descCell, catCell, dateCell, deleteCell);
+  return row;
 }
 
-function renderExpenseTable(expenses) {
-  tableBody.innerHTML = "";
+function updateSummary(currentExpenses) {
+  // Integer paise prevents floating-point drift in the displayed total.
+  const totalPaise = currentExpenses.reduce(
+    (sum, expense) => sum + toPaise(expense.amount),
+    0
+  );
 
-  if (!expenses || expenses.length === 0) {
+  totalAmountEl.textContent = formatCurrencyFromPaise(totalPaise);
+  transactionCountEl.textContent = String(currentExpenses.length);
+}
+
+function renderExpenseTable(currentExpenses) {
+  expenses = currentExpenses;
+  tableBody.replaceChildren();
+
+  if (expenses.length === 0) {
     emptyState.hidden = false;
     tableBody.hidden = true;
-    updateSummary([]);
-    return;
-  }
-
-  emptyState.hidden = true;
-  tableBody.hidden = false;
-
-  for (const expense of expenses) {
-    const row = document.createElement("tr");
-
-    const amountCell = document.createElement("td");
-    amountCell.className = "amount";
-    amountCell.textContent = formatCurrency(expense.amount);
-
-    const descCell = document.createElement("td");
-    descCell.textContent = escapeHtml(expense.description);
-
-    const catCell = document.createElement("td");
-    catCell.textContent = escapeHtml(expense.category);
-
-    const dateCell = document.createElement("td");
-    dateCell.textContent = formatDate(expense.date);
-
-    const deleteCell = document.createElement("td");
-    deleteCell.className = "delete-cell";
-
-    const deleteButton = document.createElement("button");
-    deleteButton.type = "button";
-    deleteButton.className = "delete-button";
-    deleteButton.textContent = "Delete";
-    deleteButton.setAttribute("aria-label", `Delete ${escapeHtml(expense.description)}`);
-    deleteButton.addEventListener("click", () => handleDeleteExpense(expense.id));
-
-    deleteCell.appendChild(deleteButton);
-
-    row.appendChild(amountCell);
-    row.appendChild(descCell);
-    row.appendChild(catCell);
-    row.appendChild(dateCell);
-    row.appendChild(deleteCell);
-
-    tableBody.appendChild(row);
+  } else {
+    emptyState.hidden = true;
+    tableBody.hidden = false;
+    const rows = expenses.map(renderExpense);
+    tableBody.append(...rows);
   }
 
   updateSummary(expenses);
-}
-
-function updateSummary(expenses) {
-  let total = 0;
-  for (const expense of expenses || []) {
-    total += Number(expense.amount);
-  }
-
-  totalAmountEl.textContent = formatCurrency(total);
-  transactionCountEl.textContent = expenses ? expenses.length : 0;
 }
 
 async function loadExpenses() {
@@ -208,6 +239,26 @@ async function loadExpenses() {
   }
 }
 
+async function fetchCurrentUser() {
+  try {
+    const response = await fetch(ME_ENDPOINT, {
+      method: "GET",
+      headers: { "Content-Type": "application/json" },
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      if (userNameEl && data.user && data.user.name) {
+        userNameEl.textContent = data.user.name;
+      }
+    } else if (response.status === 401) {
+      handleSessionExpired();
+    }
+  } catch {
+    // The dashboard still works even if the greeting cannot be loaded.
+  }
+}
+
 async function handleAddExpense(event) {
   event.preventDefault();
 
@@ -224,14 +275,11 @@ async function handleAddExpense(event) {
 
   let hasError = false;
 
-  if (!amount || !/^\d+(\.\d{1,2})?$/.test(amount)) {
+  if (!/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) {
     setFieldError(
       "amount",
       "Amount must be a positive number with up to two decimal places."
     );
-    hasError = true;
-  } else if (Number(amount) <= 0) {
-    setFieldError("amount", "Amount must be greater than zero.");
     hasError = true;
   }
 
@@ -243,7 +291,7 @@ async function handleAddExpense(event) {
     hasError = true;
   }
 
-  if (!category || !ALLOWED_CATEGORIES.includes(category)) {
+  if (!ALLOWED_CATEGORIES.includes(category)) {
     setFieldError("category", "Please select a valid category.");
     hasError = true;
   }
@@ -257,16 +305,21 @@ async function handleAddExpense(event) {
   setStatus("Adding expense…", "info");
 
   try {
-    const headers = { "Content-Type": "application/json" };
-    if (csrfToken) {
-      headers["X-CSRF-Token"] = csrfToken;
-    }
-
-    const response = await fetch(EXPENSE_ADD_ENDPOINT, {
+    let response = await fetch(EXPENSE_ADD_ENDPOINT, {
       method: "POST",
-      headers,
+      headers: authHeaders(),
+      // Ownership is derived from the JWT cookie. No userId is sent.
       body: JSON.stringify({ amount, description, category }),
     });
+
+    if (response.status === 403) {
+      await fetchCsrfToken();
+      response = await fetch(EXPENSE_ADD_ENDPOINT, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ amount, description, category }),
+      });
+    }
 
     if (response.status === 401) {
       handleSessionExpired();
@@ -275,17 +328,16 @@ async function handleAddExpense(event) {
 
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      setStatus(data.message || "Unable to add expense. Please try again.", "error");
+      setStatus(
+        data.message || "Unable to add expense. Please try again.",
+        "error"
+      );
       return;
     }
 
     const data = await response.json();
-
-    // Add the new expense to the table
-    const newExpense = data.expense;
-    const existing = [];
-    renderExpenseTable([newExpense, ...existing]);
-
+    // Preserve existing rows; display the confirmed expense immediately.
+    renderExpenseTable([data.expense, ...expenses]);
     form.reset();
     setStatus("Expense added successfully.", "success");
   } catch {
@@ -301,15 +353,18 @@ async function handleDeleteExpense(expenseId) {
   }
 
   try {
-    const headers = { "Content-Type": "application/json" };
-    if (csrfToken) {
-      headers["X-CSRF-Token"] = csrfToken;
-    }
-
-    const response = await fetch(EXPENSE_DELETE_ENDPOINT(expenseId), {
+    let response = await fetch(EXPENSE_DELETE_ENDPOINT(expenseId), {
       method: "DELETE",
-      headers,
+      headers: authHeaders(),
     });
+
+    if (response.status === 403) {
+      await fetchCsrfToken();
+      response = await fetch(EXPENSE_DELETE_ENDPOINT(expenseId), {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+    }
 
     if (response.status === 401) {
       handleSessionExpired();
@@ -318,12 +373,15 @@ async function handleDeleteExpense(expenseId) {
 
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      setStatus(data.message || "Unable to delete expense. Please try again.", "error");
+      setStatus(
+        data.message || "Unable to delete expense. Please try again.",
+        "error"
+      );
       return;
     }
 
-    // Remove the row from the table and reload to keep totals accurate
-    await loadExpenses();
+    // Update the table only after the backend confirms deletion.
+    renderExpenseTable(expenses.filter((expense) => expense.id !== expenseId));
     setStatus("Expense deleted successfully.", "success");
   } catch {
     setStatus("Unable to reach the server. Please try again.", "error");
@@ -334,14 +392,12 @@ async function handleLogout() {
   try {
     await fetch(LOGOUT_ENDPOINT, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders(),
     });
   } catch {
-    // Ignore network errors during logout; clear local state regardless.
+    // Network failure still navigates to login; the server owns the cookie.
   }
 
-  document.cookie = "token=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
-  document.cookie = "csrf_token=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
   window.location.href = "/login";
 }
 
@@ -352,21 +408,31 @@ function handleSessionExpired() {
   }, 1500);
 }
 
-function initializeExpensePage() {
+async function initializeExpensePage() {
   if (!form) {
     return;
   }
 
-  // Fetch CSRF token for state-changing requests
-  fetchCsrfToken();
-
   form.addEventListener("submit", handleAddExpense);
-
   logoutButton.addEventListener("click", handleLogout);
 
-  loadExpenses();
+  await fetchCsrfToken();
+  fetchCurrentUser();
+  await loadExpenses();
 }
 
 if (typeof document !== "undefined") {
   document.addEventListener("DOMContentLoaded", initializeExpensePage);
+}
+
+// Exported for source-based tests without a DOM.
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    ALLOWED_CATEGORIES,
+    formatCurrencyFromPaise,
+    toPaise,
+    renderExpense,
+    renderExpenseTable,
+    updateSummary,
+  };
 }
