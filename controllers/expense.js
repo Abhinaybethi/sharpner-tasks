@@ -226,7 +226,7 @@ async function updateExpense(request, response) {
       return response.status(404).json({ message: "Expense not found." });
     }
 
-    const [updated] = await Expense.findOne({ where: { id: expenseId, userId } });
+    const updated = await Expense.findOne({ where: { id: expenseId, userId } });
 
     return response.status(200).json({
       message: "Expense updated successfully.",
@@ -306,7 +306,7 @@ async function patchExpense(request, response) {
       return response.status(404).json({ message: "Expense not found." });
     }
 
-    const [updated] = await Expense.findOne({ where: { id: expenseId, userId } });
+    const updated = await Expense.findOne({ where: { id: expenseId, userId } });
 
     return response.status(200).json({
       message: "Expense partially updated successfully.",

@@ -43,6 +43,9 @@ const descriptionInput = byId("expense-description");
 const categorySelect = byId("expense-category");
 const submitButton = byId("expense-submit");
 const submitLabel = byId("expense-submit-label");
+const cancelEditButton = byId("edit-cancel");
+const expenseFormTitle = byId("add-expense-title");
+const expenseFormSubtitle = byId("expense-form-subtitle");
 const status = byId("expense-status");
 const expenseTable = byId("expense-table");
 const tableBody = byId("expense-table-body");
@@ -56,8 +59,8 @@ const premiumPriceEl = byId("premium-price");
 const premiumBadge = byId("premium-badge");
 const premiumStatus = byId("premium-status");
 
-// Editing state (module-scoped, guarded by hasDom so it's inert in Node).
-let editingExpenseId = hasDom ? undefined : undefined;
+// Editing state. `null` means the form is in add mode.
+let editingExpenseId = null;
 
 function setFieldError(fieldName, message) {
   const map = {
@@ -106,8 +109,34 @@ function setFormBusy(isBusy) {
   descriptionInput.disabled = isBusy;
   categorySelect.disabled = isBusy;
   submitButton.disabled = isBusy;
+  if (cancelEditButton) cancelEditButton.disabled = isBusy;
   submitButton.classList.toggle("is-loading", isBusy);
-  submitLabel.textContent = isBusy ? "Adding…" : "Add Expense";
+
+  if (editingExpenseId !== null) {
+    submitLabel.textContent = isBusy ? "Saving…" : "Save Changes";
+  } else {
+    submitLabel.textContent = isBusy ? "Adding…" : "Add Expense";
+  }
+}
+
+function setEditMode(isEditing) {
+  editingExpenseId = isEditing ? editingExpenseId : null;
+  form.classList.toggle("is-editing", isEditing);
+
+  if (expenseFormTitle) {
+    expenseFormTitle.textContent = isEditing ? "Edit expense" : "Add an expense";
+  }
+  if (expenseFormSubtitle) {
+    expenseFormSubtitle.textContent = isEditing
+      ? "Update the amount, description or category."
+      : "Record a purchase in a few seconds.";
+  }
+  if (cancelEditButton) {
+    cancelEditButton.hidden = !isEditing;
+    cancelEditButton.disabled = false;
+  }
+
+  submitLabel.textContent = isEditing ? "Save Changes" : "Add Expense";
 }
 
 function setPremiumStatus(message, type) {
@@ -255,8 +284,21 @@ function renderExpense(expense) {
   const dateCell = document.createElement("td");
   dateCell.textContent = formatDate(expense.date);
 
-  const deleteCell = document.createElement("td");
-  deleteCell.className = "delete-cell";
+  const actionsCell = document.createElement("td");
+  actionsCell.className = "actions-cell";
+
+  const actionButtons = document.createElement("div");
+  actionButtons.className = "action-buttons";
+
+  const editButton = document.createElement("button");
+  editButton.type = "button";
+  editButton.className = "edit-button";
+  const editIcon = document.createElement("span");
+  editIcon.setAttribute("aria-hidden", "true");
+  editIcon.textContent = "✎";
+  editButton.append(editIcon, document.createTextNode(" Edit"));
+  editButton.setAttribute("aria-label", `Edit ${expense.description}`);
+  editButton.addEventListener("click", () => handleEditExpense(expense.id));
 
   const deleteButton = document.createElement("button");
   deleteButton.type = "button";
@@ -265,17 +307,9 @@ function renderExpense(expense) {
   deleteButton.setAttribute("aria-label", `Delete ${expense.description}`);
   deleteButton.addEventListener("click", () => handleDeleteExpense(expense.id));
 
-  const editCell = document.createElement("td");
-  editCell.className = "edit-cell";
-  const editButton = document.createElement("button");
-  editButton.type = "button";
-  editButton.className = "edit-button";
-  editButton.textContent = "Edit";
-  editButton.setAttribute("aria-label", `Edit ${expense.description}`);
-  editButton.addEventListener("click", () => handleEditExpense(expense.id));
-
-  deleteCell.appendChild(deleteButton);
-  row.append(amountCell, descCell, catCell, dateCell, deleteCell, editCell);
+  actionButtons.append(editButton, deleteButton);
+  actionsCell.appendChild(actionButtons);
+  row.append(amountCell, descCell, catCell, dateCell, actionsCell);
   return row;
 }
 
@@ -682,45 +716,44 @@ async function handleDeleteExpense(expenseId) {
 }
 
 async function handleEditExpense(expenseId) {
-  const expense = expenses.find((e) => e.id === expenseId);
+  const expense = expenses.find(
+    (candidate) => String(candidate.id) === String(expenseId)
+  );
   if (!expense) {
     setStatus("Expense not found.", "error");
     return;
   }
+
+  // Keep track of which expense is being edited before switching the form mode.
+  editingExpenseId = expense.id;
 
   // Prepopulate the form with existing expense data.
   amountInput.value = expense.amount;
   descriptionInput.value = expense.description;
   categorySelect.value = expense.category;
 
-  // Show the modal by revealing the form area and focusing the amount input.
-  form.hidden = false;
-  form.hidden = true; // toggle hack for Safari;
-  amountInput.focus();
-  setStatus("", "info");
+  clearFieldErrors();
+  setStatus("");
+  setEditMode(true);
 
-  // Keep track of which expense we're editing so we can reset on cancel.
-  editingExpenseId = expenseId;
+  if (typeof form.scrollIntoView === "function") {
+    form.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  amountInput.focus();
 }
 
 function handleCancelEdit() {
-  // Reset the form to the last saved state.
-  const expense = expenses.find((e) => e.id === editingExpenseId);
-  if (expense) {
-    amountInput.value = expense.amount;
-    descriptionInput.value = expense.description;
-    categorySelect.value = expense.category;
-  }
-
-  // Hide the form.
-  form.hidden = true;
-  editingExpenseId = null;
+  // No request has been sent, so the original expense is preserved.
+  form.reset();
+  clearFieldErrors();
+  setEditMode(false);
+  setStatus("Edit cancelled.", "info");
 }
 
 async function handleSaveEdit(event) {
   event.preventDefault();
 
-  if (submitButton.disabled) {
+  if (editingExpenseId === null || submitButton.disabled) {
     return;
   }
 
@@ -763,18 +796,19 @@ async function handleSaveEdit(event) {
   setStatus("Updating expense…", "info");
 
   try {
-    let response = await fetch(`/expense/update-expense/${editingExpenseId}`, {
+    const payload = JSON.stringify({ amount, description, category });
+    let response = await fetch(EXPENSE_UPDATE_ENDPOINT(editingExpenseId), {
       method: "PUT",
       headers: authHeaders(),
-      body: JSON.stringify({ amount, description, category }),
+      body: payload,
     });
 
     if (response.status === 403) {
       await fetchCsrfToken();
-      response = await fetch(`/expense/update-expense/${editingExpenseId}`, {
+      response = await fetch(EXPENSE_UPDATE_ENDPOINT(editingExpenseId), {
         method: "PUT",
         headers: authHeaders(),
-        body: JSON.stringify({ amount, description, category }),
+        body: payload,
       });
     }
 
@@ -793,15 +827,19 @@ async function handleSaveEdit(event) {
     }
 
     const data = await response.json();
-    // Update the local expenses array to reflect the change immediately.
-    const index = expenses.findIndex((e) => e.id === editingExpenseId);
+    // Replace the existing item in place; never append a duplicate row.
+    const index = expenses.findIndex(
+      (candidate) => String(candidate.id) === String(editingExpenseId)
+    );
     if (index !== -1) {
-      expenses[index] = { ...expenses[index], amount: data.expense.amount, description: data.expense.description, category: data.expense.category };
+      expenses[index] = { ...expenses[index], ...data.expense };
     }
     renderExpenseTable(expenses);
+
+    form.reset();
+    clearFieldErrors();
+    setEditMode(false);
     setStatus("Expense updated successfully.", "success");
-    form.hidden = true;
-    editingExpenseId = null;
   } catch {
     setStatus("Unable to reach the server. Please try again.", "error");
   } finally {
@@ -834,7 +872,18 @@ async function initializeExpensePage() {
     return;
   }
 
-  form.addEventListener("submit", handleAddExpense);
+  form.addEventListener("submit", (event) => {
+    if (editingExpenseId !== null) {
+      handleSaveEdit(event);
+    } else {
+      handleAddExpense(event);
+    }
+  });
+
+  if (cancelEditButton) {
+    cancelEditButton.addEventListener("click", handleCancelEdit);
+  }
+
   logoutButton.addEventListener("click", handleLogout);
 
   if (premiumButton) {

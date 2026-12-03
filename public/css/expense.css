@@ -361,8 +361,26 @@
   margin-bottom: 0.95rem;
 }
 
-.panel--form .submit-button {
+.form-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 0.6rem;
   margin-top: 0.35rem;
+}
+
+.form-actions .submit-button {
+  flex: 1 1 auto;
+  width: auto;
+  margin-top: 0;
+}
+
+.cancel-button[hidden] {
+  display: none;
+}
+
+.cancel-button {
+  flex: 0 0 auto;
+  min-height: 3.05rem;
 }
 
 /* Expense table ---------------------------------------------------------- */
@@ -458,8 +476,17 @@ td:nth-child(4) {
   white-space: nowrap;
 }
 
-td.delete-cell {
+td.actions-cell {
   text-align: right;
+  white-space: nowrap;
+}
+
+.action-buttons {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.45rem;
+  flex-wrap: wrap;
 }
 
 .delete-button {
@@ -497,12 +524,13 @@ td.delete-cell {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 0.3rem;
   min-height: 2rem;
   padding: 0 0.7rem;
   border: 1px solid #2e7d32;
   border-radius: 999px;
-  background: linear-gradient(145deg, #1b5e20, #145a29);
-  color: #ffffff;
+  background: #ffffff;
+  color: #1b5e20;
   font: inherit;
   font-size: 0.75rem;
   font-weight: 600;
@@ -633,6 +661,8 @@ td.delete-cell {
 @media (prefers-reduced-motion: reduce) {
   tbody tr,
   .delete-button,
+  .edit-button,
+  .cancel-button,
   .logout-button,
   .premium-button {
     transition: none;

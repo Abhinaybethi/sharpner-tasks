@@ -71,7 +71,7 @@
             <div class="panel-heading">
               <p class="eyebrow">Quick entry</p>
               <h2 id="add-expense-title">Add an expense</h2>
-              <p class="panel-subtitle">
+              <p class="panel-subtitle" id="expense-form-subtitle">
                 Record a purchase in a few seconds.
               </p>
             </div>
@@ -139,9 +139,19 @@
                 ></p>
               </div>
 
-              <button type="submit" class="submit-button" id="expense-submit">
-                <span id="expense-submit-label">Add Expense</span>
-              </button>
+              <div class="form-actions">
+                <button type="submit" class="submit-button" id="expense-submit">
+                  <span id="expense-submit-label">Add Expense</span>
+                </button>
+                <button
+                  type="button"
+                  class="secondary-button cancel-button"
+                  id="edit-cancel"
+                  hidden
+                >
+                  Cancel
+                </button>
+              </div>
 
               <p
                 class="form-status"
