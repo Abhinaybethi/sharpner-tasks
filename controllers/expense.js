@@ -178,4 +178,64 @@ async function deleteExpense(request, response) {
   }
 }
 
-module.exports = { addExpense, getExpenses, deleteExpense };
+async function updateExpense(request, response) {
+  const rawId = request.params.id;
+  const userId = request.user.id;
+
+  if (!/^\d+$/.test(String(rawId))) {
+    return response.status(400).json({ message: "Invalid expense ID." });
+  }
+
+  const expenseId = Number(rawId);
+  if (!Number.isSafeInteger(expenseId) || expenseId <= 0) {
+    return response.status(400).json({ message: "Invalid expense ID." });
+  }
+
+  // Validate amount, description, category using the same functions as addExpense.
+  const { amount, description, category } = request.body || {};
+
+  const amountError = validateAmount(amount);
+  if (amountError) {
+    return response.status(400).json({ message: amountError });
+  }
+
+  const descriptionError = validateDescription(description);
+  if (descriptionError) {
+    return response.status(400).json({ message: descriptionError });
+  }
+
+  const categoryError = validateCategory(category);
+  if (categoryError) {
+    return response.status(400).json({ message: categoryError });
+  }
+
+  try {
+    // Both expense ID AND authenticated user ID are required.
+    // Same 404 is returned for a missing expense and for another user's expense
+    // (no IDOR/BOLA vulnerability).
+    const [updatedCount] = await Expense.update(
+      {
+        amount: String(amount).trim(),
+        description: description.trim(),
+        category,
+      },
+      { where: { id: expenseId, userId } }
+    );
+
+    if (updatedCount === 0) {
+      return response.status(404).json({ message: "Expense not found." });
+    }
+
+    const [updated] = await Expense.findOne({ where: { id: expenseId, userId } });
+
+    return response.status(200).json({
+      message: "Expense updated successfully.",
+      expense: toPublicExpense(updated),
+    });
+  } catch (error) {
+    console.error("Update expense request failed:", error.name);
+    return response.status(500).json({ message: "Unexpected server error." });
+  }
+}
+
+module.exports = { addExpense, getExpenses, deleteExpense, updateExpense };

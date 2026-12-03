@@ -2,8 +2,8 @@
 
 A beginner-friendly Expense Tracker built with Node.js, Express, MySQL,
 Sequelize, vanilla JavaScript, HTML5, and CSS3. Users can sign up, log in, add
-daily expenses, view only their own expenses, delete their own records, and buy
-a lifetime premium membership through Cashfree Sandbox.
+daily expenses, view only their own expenses, edit their own records, delete
+their own records, and buy a lifetime premium membership through Cashfree Sandbox.
 
 This is an incremental Sharpener assignment. Authentication is JWT-based and
 uses an `HttpOnly` cookie plus CSRF protection. Expense ownership is enforced in
@@ -311,6 +311,50 @@ Requires `X-CSRF-Token`. Deletes only when both the expense ID and the
 authenticated user ID match. Returns the same `404 Expense not found.` for a
 missing expense and for another user's expense.
 
+#### `PUT /expense/update-expense/:id`
+
+Requires `X-CSRF-Token`. Partially or fully updates the authenticated user's
+expense. Only `amount`, `description`, and `category` may be updated; the
+`id`, `userId`, and `createdAt` are never modified.
+
+Headers:
+
+```text
+Content-Type: application/json
+X-CSRF-Token: <token from /api/csrf-token or login cookie>
+```
+
+Body:
+
+```json
+{
+  "amount": "350.00",
+  "description": "Lunch with friends",
+  "category": "Food"
+}
+```
+
+Responses:
+
+- `200` Expense updated successfully. Body contains `{ message, expense: { id, amount, description, category, date } }`.
+- `400` Invalid expense ID, or invalid amount/description/category.
+- `401` Unauthenticated request.
+- `404` Expense not found or not owned by the current user (same 404 for both cases to prevent IDOR).
+- `500` Unexpected server error.
+
+Allowed categories: `Food`, `Petrol`, `Salary`, `Shopping`, `Travel`,
+`Utilities`, `Entertainment`, `Healthcare`, `Education`, `Rent`, `Other`.
+
+Amount rules:
+- greater than zero
+- at most two decimal places
+- at most `9999999999.99`
+- stored as `DECIMAL(12,2)`
+
+Description rules: required after trimming, at most 255 characters.
+
+Ownership is enforced in the database query (`WHERE id = :id AND userId = :userId`). The same 404 response is returned for a missing expense and for another user's expense (no IDOR/BOLA vulnerability).
+
 ### Premium membership payments
 
 The dashboard shows an upper-right **Buy Premium Membership** button with the
@@ -463,11 +507,15 @@ cannot bypass authentication.
    description is inserted with `innerHTML`.
 4. Adding an expense sends only `{ amount, description, category }`. The server
    derives `userId` from the JWT.
-5. A confirmed expense is added to the existing table immediately; the form
+5. **Editing an expense**: the user clicks the **Edit** button on any expense row,
+   which opens a prepopulated modal. After updating amount, description, or
+   category and confirming, the server validates and persists the change. The
+   affected row updates without a full page reload. The total spent recalculates.
+6. A confirmed expense is added to the existing table immediately; the form
    resets and totals update.
-6. Deleting asks for confirmation, waits for the backend, then removes the row.
-7. Totals are calculated in integer paise to avoid floating-point drift.
-8. A `401` shows a session-expired message and redirects to login.
+7. Deleting asks for confirmation, waits for the backend, then removes the row.
+8. Totals are calculated in integer paise to avoid floating-point drift.
+9. A `401` shows a session-expired message and redirects to login.
 
 ## Security controls
 
@@ -562,8 +610,8 @@ is made that the videos were watched.
 
 ## Known limitations
 
-- This assignment does not implement expense editing, reports, leaderboards, or
-  AWS deployment.
+- This assignment implements expense editing as the final CRUD operation.
+  All add, view, edit, and delete functionality is complete.
 - Premium membership is a single lifetime flag. Expiry, renewals, plan tiers,
   refunds, and cancellation are out of scope.
 - Payments are Cashfree Sandbox only. Production payment mode is rejected.

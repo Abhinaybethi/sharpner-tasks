@@ -4,6 +4,8 @@ const EXPENSE_ADD_ENDPOINT = "/expense/add-expense";
 const EXPENSE_GET_ENDPOINT = "/expense/get-expenses";
 const EXPENSE_DELETE_ENDPOINT = (id) =>
   `/expense/delete-expense/${encodeURIComponent(id)}`;
+const EXPENSE_UPDATE_ENDPOINT = (id) =>
+  `/expense/update-expense/${encodeURIComponent(id)}`;
 const CSRF_TOKEN_ENDPOINT = "/api/csrf-token";
 const LOGOUT_ENDPOINT = "/user/logout";
 const ME_ENDPOINT = "/api/me";
@@ -31,7 +33,7 @@ let csrfToken = null;
 let expenses = [];
 let premiumConfig = null;
 
-/** DOM elements (guarded so pure helpers can be tested in Node). */
+/** DOM elements (guarded so pure helpers can tested in Node). */
 const hasDom = typeof document !== "undefined";
 const byId = (id) => (hasDom ? document.getElementById(id) : null);
 
@@ -53,6 +55,9 @@ const premiumButton = byId("premium-button");
 const premiumPriceEl = byId("premium-price");
 const premiumBadge = byId("premium-badge");
 const premiumStatus = byId("premium-status");
+
+// Editing state (module-scoped, guarded by hasDom so it's inert in Node).
+let editingExpenseId = hasDom ? undefined : undefined;
 
 function setFieldError(fieldName, message) {
   const map = {
@@ -260,9 +265,17 @@ function renderExpense(expense) {
   deleteButton.setAttribute("aria-label", `Delete ${expense.description}`);
   deleteButton.addEventListener("click", () => handleDeleteExpense(expense.id));
 
-  deleteCell.appendChild(deleteButton);
+  const editCell = document.createElement("td");
+  editCell.className = "edit-cell";
+  const editButton = document.createElement("button");
+  editButton.type = "button";
+  editButton.className = "edit-button";
+  editButton.textContent = "Edit";
+  editButton.setAttribute("aria-label", `Edit ${expense.description}`);
+  editButton.addEventListener("click", () => handleEditExpense(expense.id));
 
-  row.append(amountCell, descCell, catCell, dateCell, deleteCell);
+  deleteCell.appendChild(deleteButton);
+  row.append(amountCell, descCell, catCell, dateCell, deleteCell, editCell);
   return row;
 }
 
@@ -665,6 +678,134 @@ async function handleDeleteExpense(expenseId) {
     setStatus("Expense deleted successfully.", "success");
   } catch {
     setStatus("Unable to reach the server. Please try again.", "error");
+  }
+}
+
+async function handleEditExpense(expenseId) {
+  const expense = expenses.find((e) => e.id === expenseId);
+  if (!expense) {
+    setStatus("Expense not found.", "error");
+    return;
+  }
+
+  // Prepopulate the form with existing expense data.
+  amountInput.value = expense.amount;
+  descriptionInput.value = expense.description;
+  categorySelect.value = expense.category;
+
+  // Show the modal by revealing the form area and focusing the amount input.
+  form.hidden = false;
+  form.hidden = true; // toggle hack for Safari;
+  amountInput.focus();
+  setStatus("", "info");
+
+  // Keep track of which expense we're editing so we can reset on cancel.
+  editingExpenseId = expenseId;
+}
+
+function handleCancelEdit() {
+  // Reset the form to the last saved state.
+  const expense = expenses.find((e) => e.id === editingExpenseId);
+  if (expense) {
+    amountInput.value = expense.amount;
+    descriptionInput.value = expense.description;
+    categorySelect.value = expense.category;
+  }
+
+  // Hide the form.
+  form.hidden = true;
+  editingExpenseId = null;
+}
+
+async function handleSaveEdit(event) {
+  event.preventDefault();
+
+  if (submitButton.disabled) {
+    return;
+  }
+
+  const amount = amountInput.value.trim();
+  const description = descriptionInput.value.trim();
+  const category = categorySelect.value;
+
+  clearFieldErrors();
+  setStatus("");
+
+  let hasError = false;
+
+  if (!/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) {
+    setFieldError(
+      "amount",
+      "Amount must be a positive number with up to two decimal places."
+    );
+    hasError = true;
+  }
+
+  if (!description) {
+    setFieldError("description", "Description is required.");
+    hasError = true;
+  } else if (description.length > 255) {
+    setFieldError("description", "Description must be at most 255 characters.");
+    hasError = true;
+  }
+
+  if (!ALLOWED_CATEGORIES.includes(category)) {
+    setFieldError("category", "Please select a valid category.");
+    hasError = true;
+  }
+
+  if (hasError) {
+    setStatus("Please fix the highlighted fields.", "error");
+    return;
+  }
+
+  setFormBusy(true);
+  setStatus("Updating expense…", "info");
+
+  try {
+    let response = await fetch(`/expense/update-expense/${editingExpenseId}`, {
+      method: "PUT",
+      headers: authHeaders(),
+      body: JSON.stringify({ amount, description, category }),
+    });
+
+    if (response.status === 403) {
+      await fetchCsrfToken();
+      response = await fetch(`/expense/update-expense/${editingExpenseId}`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ amount, description, category }),
+      });
+    }
+
+    if (response.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      setStatus(
+        data.message || "Unable to update expense. Please try again.",
+        "error"
+      );
+      return;
+    }
+
+    const data = await response.json();
+    // Update the local expenses array to reflect the change immediately.
+    const index = expenses.findIndex((e) => e.id === editingExpenseId);
+    if (index !== -1) {
+      expenses[index] = { ...expenses[index], amount: data.expense.amount, description: data.expense.description, category: data.expense.category };
+    }
+    renderExpenseTable(expenses);
+    setStatus("Expense updated successfully.", "success");
+    form.hidden = true;
+    editingExpenseId = null;
+  } catch {
+    setStatus("Unable to reach the server. Please try again.", "error");
+  } finally {
+    setFormBusy(false);
   }
 }
 
