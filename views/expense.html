@@ -21,6 +21,14 @@
           <span class="premium-badge" id="premium-badge" hidden>
             Premium member
           </span>
+          <button
+            class="secondary-button leaderboard-button"
+            id="leaderboard-button"
+            type="button"
+            hidden
+          >
+            Show Leaderboard
+          </button>
           <button class="premium-button" id="premium-button" type="button" hidden>
             <span class="premium-button__label">Buy Premium Membership</span>
             <span class="premium-button__price" id="premium-price"></span>
@@ -33,6 +41,10 @@
           </button>
         </div>
       </header>
+
+      <h2 class="premium-headline" id="premium-headline" hidden>
+        You are a premium user now
+      </h2>
 
       <p
         class="premium-status"
@@ -194,6 +206,53 @@
             </div>
           </section>
         </div>
+
+        <section
+          class="panel panel--leaderboard"
+          id="leaderboard-panel"
+          aria-labelledby="leaderboard-title"
+          hidden
+        >
+          <div class="panel-heading panel-heading--split">
+            <div>
+              <p class="eyebrow">Premium feature</p>
+              <h2 id="leaderboard-title">User leaderboard</h2>
+            </div>
+            <span class="panel-note">Highest spenders</span>
+          </div>
+
+          <p class="panel-subtitle">
+            Premium members can see how everyone ranks by total expenses.
+          </p>
+
+          <div class="table-wrapper">
+            <table
+              id="leaderboard-table"
+              aria-label="Premium user leaderboard"
+            >
+              <thead>
+                <tr>
+                  <th>Rank</th>
+                  <th>User</th>
+                  <th>Total spent</th>
+                </tr>
+              </thead>
+              <tbody id="leaderboard-body"></tbody>
+            </table>
+
+            <p class="empty-state" id="leaderboard-empty" hidden>
+              No expenses have been recorded yet.
+            </p>
+          </div>
+
+          <p
+            class="form-status"
+            id="leaderboard-status"
+            role="status"
+            aria-live="polite"
+            hidden
+          ></p>
+        </section>
       </main>
 
       <footer class="app-footer">Simple tracking. Clear decisions.</footer>

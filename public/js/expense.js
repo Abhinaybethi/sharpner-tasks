@@ -13,6 +13,7 @@ const PREMIUM_STATUS_ENDPOINT = "/api/premium/status";
 const PREMIUM_ORDERS_ENDPOINT = "/api/premium/orders";
 const PREMIUM_VERIFY_ENDPOINT = (orderId) =>
   `/api/premium/orders/${encodeURIComponent(orderId)}/verify`;
+const PREMIUM_LEADERBOARD_ENDPOINT = "/api/premium/leaderboard";
 const CASHFREE_JS_SDK_URL = "https://sdk.cashfree.com/js/v3/cashfree.js";
 
 const ALLOWED_CATEGORIES = [
@@ -57,10 +58,18 @@ const logoutButton = byId("logout-button");
 const premiumButton = byId("premium-button");
 const premiumPriceEl = byId("premium-price");
 const premiumBadge = byId("premium-badge");
+const premiumHeadline = byId("premium-headline");
 const premiumStatus = byId("premium-status");
+const leaderboardButton = byId("leaderboard-button");
+const leaderboardPanel = byId("leaderboard-panel");
+const leaderboardTable = byId("leaderboard-table");
+const leaderboardBody = byId("leaderboard-body");
+const leaderboardEmpty = byId("leaderboard-empty");
+const leaderboardStatus = byId("leaderboard-status");
 
 // Editing state. `null` means the form is in add mode.
 let editingExpenseId = null;
+let currentUserId = null;
 
 function setFieldError(fieldName, message) {
   const map = {
@@ -154,6 +163,33 @@ function setPremiumStatus(message, type) {
   premiumStatus.hidden = false;
 }
 
+function setLeaderboardStatus(message, type) {
+  if (!leaderboardStatus) return;
+
+  if (!message) {
+    leaderboardStatus.textContent = "";
+    leaderboardStatus.hidden = true;
+    delete leaderboardStatus.dataset.type;
+    return;
+  }
+
+  leaderboardStatus.textContent = message;
+  leaderboardStatus.dataset.type = type || "info";
+  leaderboardStatus.hidden = false;
+}
+
+function setPremiumHeadline(isPremium) {
+  if (premiumHeadline) {
+    premiumHeadline.hidden = !isPremium;
+  }
+  if (leaderboardButton) {
+    leaderboardButton.hidden = !isPremium;
+  }
+  if (!isPremium && leaderboardPanel) {
+    leaderboardPanel.hidden = true;
+  }
+}
+
 function formatPremiumPrice(price) {
   if (!price || price.amount === undefined || price.amount === null) {
     return "";
@@ -188,6 +224,8 @@ function renderPremiumState(data) {
       priceLabel
   );
 
+  setPremiumHeadline(isPremium);
+
   if (premiumBadge) {
     premiumBadge.hidden = !isPremium;
   }
@@ -207,6 +245,10 @@ function renderPremiumState(data) {
       premiumPriceEl.textContent = "";
       premiumButton.removeAttribute("aria-label");
     }
+  }
+
+  if (isPremium) {
+    fetchLeaderboard();
   }
 }
 
@@ -381,8 +423,14 @@ async function fetchCurrentUser() {
 
     if (response.ok) {
       const data = await response.json();
+      if (data.user && data.user.id !== undefined) {
+        currentUserId = Number(data.user.id);
+      }
       if (userNameEl && data.user && data.user.name) {
         userNameEl.textContent = data.user.name;
+      }
+      if (data.user && data.user.isPremium === true) {
+        setPremiumHeadline(true);
       }
       if (premiumBadge && data.user && data.user.isPremium === true) {
         premiumBadge.hidden = false;
@@ -419,6 +467,86 @@ async function fetchPremiumStatus() {
     if (premiumButton) {
       premiumButton.hidden = true;
     }
+  }
+}
+
+function renderLeaderboard(entries) {
+  if (!leaderboardBody) return;
+
+  leaderboardBody.replaceChildren();
+
+  const rows = Array.isArray(entries) ? entries : [];
+  const hasRows = rows.length > 0;
+
+  if (leaderboardTable) {
+    leaderboardTable.hidden = !hasRows;
+  }
+  if (leaderboardEmpty) {
+    leaderboardEmpty.hidden = hasRows;
+  }
+
+  if (!hasRows) {
+    return;
+  }
+
+  rows.forEach((entry) => {
+    const row = document.createElement("tr");
+    const isCurrentUser =
+      currentUserId !== null && Number(entry.userId) === currentUserId;
+
+    if (isCurrentUser) {
+      row.classList.add("is-current-user");
+    }
+
+    const rankCell = document.createElement("td");
+    rankCell.textContent = String(entry.rank);
+
+    const nameCell = document.createElement("td");
+    nameCell.textContent = entry.name;
+
+    const totalCell = document.createElement("td");
+    totalCell.textContent = formatCurrencyFromPaise(toPaise(entry.totalAmount));
+
+    row.append(rankCell, nameCell, totalCell);
+    leaderboardBody.appendChild(row);
+  });
+}
+
+async function fetchLeaderboard() {
+  if (!leaderboardPanel) return;
+
+  leaderboardPanel.hidden = false;
+  setLeaderboardStatus("Loading leaderboard…", "info");
+
+  try {
+    const response = await fetch(PREMIUM_LEADERBOARD_ENDPOINT, {
+      method: "GET",
+      headers: authHeaders(),
+    });
+
+    if (response.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      setLeaderboardStatus(
+        data.message || "Unable to load the leaderboard. Please try again.",
+        "error"
+      );
+      return;
+    }
+
+    renderLeaderboard(data.leaderboard || []);
+    leaderboardPanel.hidden = false;
+    setLeaderboardStatus("");
+  } catch {
+    setLeaderboardStatus(
+      "Unable to load the leaderboard. Please try again.",
+      "error"
+    );
   }
 }
 
@@ -890,9 +1018,13 @@ async function initializeExpensePage() {
     premiumButton.addEventListener("click", handleBuyPremium);
   }
 
+  if (leaderboardButton) {
+    leaderboardButton.addEventListener("click", fetchLeaderboard);
+  }
+
   await fetchCsrfToken();
-  fetchCurrentUser();
-  fetchPremiumStatus();
+  await fetchCurrentUser();
+  await fetchPremiumStatus();
   await loadExpenses();
 }
 
@@ -910,6 +1042,7 @@ if (typeof module !== "undefined" && module.exports) {
     toPaise,
     renderExpense,
     renderExpenseTable,
+    renderLeaderboard,
     updateSummary,
   };
 }

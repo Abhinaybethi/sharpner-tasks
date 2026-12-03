@@ -16,10 +16,12 @@ server-side Cashfree verification, never by a browser callback.
 - Login with bcrypt password verification and a signed JWT.
 - Protected expense dashboard served outside the public static directory.
 - Add, list, and delete expenses through authenticated REST APIs.
-- Server-priced **Buy Premium Membership** button and persistent premium badge.
+- Server-priced **Buy Premium Membership** button, persistent premium badge, and
+  the **You are a premium user now** headline after verified activation.
+- Premium-only **User leaderboard** ranked by each user's total expenses.
 - Cashfree Sandbox order creation, backend verification, and signed webhooks.
-- MySQL is the source of truth; refreshing the browser reloads expenses and
-  premium state.
+- MySQL is the source of truth; refreshing the browser or signing in again
+  reloads expenses, the premium headline, and leaderboard access.
 - Responsive dashboard for mobile, tablet, and desktop.
 - Automated backend, multi-user security, payment, and frontend source tests.
 
@@ -366,6 +368,29 @@ or redirect is never proof of payment.
 Authenticated. Returns `isPremium`, the server price/currency,
 `paymentsEnabled`, and `SANDBOX`. It never returns credentials.
 
+The dashboard uses this response, together with `GET /api/me`, to show the exact
+**You are a premium user now** headline. Because both checks read the MySQL
+`users.is_premium` value, the headline survives a refresh and a fresh login.
+
+#### `GET /api/premium/leaderboard`
+
+Authenticated and premium-only. Returns `401` without a JWT and `403` for a
+non-premium user. The SQL query sums each user's expenses and orders the result
+by total spend descending, with `users.id` as the deterministic tie-breaker:
+
+```json
+{
+  "leaderboard": [
+    { "rank": 1, "userId": 7, "name": "Asha", "totalAmount": 1250.5 },
+    { "rank": 2, "userId": 3, "name": "Ravi", "totalAmount": 900 }
+  ]
+}
+```
+
+Only `rank`, `userId`, `name`, and `totalAmount` are exposed. The premium
+dashboard auto-loads this table and highlights the current user's row. The
+**Show Leaderboard** button refreshes it on demand.
+
 #### `POST /api/premium/orders`
 
 Authenticated and CSRF-protected. Creates or safely reuses a local `PENDING`
@@ -587,7 +612,10 @@ Coverage includes:
   rejection;
 - forged, missing, and tampered webhook signatures, payload distrust, replay
   idempotency, and terminal-success protection;
-- premium badge persistence across refresh, logout, and fresh login;
+- premium badge and **You are a premium user now** headline persistence across
+  refresh, logout, and fresh login;
+- premium-only leaderboard access, total-spend ranking, safe response fields, and
+  current-user highlighting;
 - frontend sandbox SDK URL, server-driven price, and backend-verification
   contract.
 

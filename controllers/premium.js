@@ -71,6 +71,35 @@ async function getPremiumStatus(request, response) {
   });
 }
 
+async function getLeaderboard(request, response) {
+  try {
+    const rows = await sequelize.query(
+      `SELECT u.id AS userId,
+              u.name AS name,
+              CAST(COALESCE(SUM(e.amount), 0) AS DECIMAL(12, 2)) AS totalAmount
+         FROM users AS u
+         JOIN expenses AS e ON e.user_id = u.id
+        GROUP BY u.id, u.name
+        ORDER BY totalAmount DESC, u.id ASC`,
+      { type: sequelize.QueryTypes.SELECT }
+    );
+
+    const leaderboard = rows.map((row, index) => ({
+      rank: index + 1,
+      userId: Number(row.userId),
+      name: row.name,
+      totalAmount: Number(row.totalAmount),
+    }));
+
+    return response.json({ leaderboard });
+  } catch (error) {
+    console.error("Leaderboard query failed:", error.name || "Error");
+    return response
+      .status(500)
+      .json({ message: "Unable to load the leaderboard right now." });
+  }
+}
+
 async function createPremiumOrder(request, response) {
   let config;
 
@@ -345,6 +374,7 @@ async function handleCashfreeWebhook(request, response) {
 
 module.exports = {
   createPremiumOrder,
+  getLeaderboard,
   getPremiumStatus,
   handleCashfreeWebhook,
   verifyPremiumOrder,

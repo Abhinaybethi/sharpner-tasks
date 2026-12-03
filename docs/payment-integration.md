@@ -27,11 +27,12 @@ configuration, and tests.
 | `config/payments.js` | Sandbox validation, price/currency/phone parsing, public config |
 | `services/cashfree.js` | Isolated Cashfree SDK adapter, timeout, token creation, payment fetch, webhook HMAC |
 | `services/paymentReconciliation.js` | Attempt classification, transactional order/premium updates |
-| `controllers/premium.js` | Premium status, order creation, owner-scoped verification, webhook |
-| `routes/premium.js` | Public signed webhook and authenticated, CSRF-protected routes |
+| `controllers/premium.js` | Premium status, leaderboard aggregation, order creation, owner-scoped verification, webhook |
+| `routes/premium.js` | Public signed webhook, authenticated premium status/leaderboard, and CSRF-protected order routes |
 | `models/order.js` | Payment attempt ledger and associations |
 | `middleware/requirePremium.js` | Reusable premium authorization guard |
 | `tests/app.test.js` | Mocked integration and webhook tests |
+| `tests/premium-features.test.js` | Persistent premium state, purchase activation, leaderboard ranking, and UI tests |
 | `tests/payment-unit.test.js` | Pure classification and configuration tests |
 
 SDK calls are confined to `services/cashfree.js`. Controllers and routes do not
@@ -135,7 +136,42 @@ Authenticated. Returns:
 ```
 
 This is the only source for the price shown in the dashboard button. The
-response contains no credentials.
+response contains no credentials. The dashboard also uses it, together with
+`GET /api/me`, to show the exact **You are a premium user now** headline
+whenever `isPremium` is true. Since both values come from MySQL, the headline
+persists after a refresh and a fresh login.
+
+### `GET /api/premium/leaderboard`
+
+Authenticated and premium-only; `requirePremium` returns `401` without a JWT and
+`403` for a non-premium user. The controller aggregates expenses by user:
+
+```sql
+SELECT u.id AS userId,
+       u.name AS name,
+       CAST(COALESCE(SUM(e.amount), 0) AS DECIMAL(12, 2)) AS totalAmount
+  FROM users AS u
+  JOIN expenses AS e ON e.user_id = u.id
+ GROUP BY u.id, u.name
+ ORDER BY totalAmount DESC, u.id ASC
+```
+
+The response adds a 1-based `rank` and exposes only `rank`, `userId`, `name`,
+and `totalAmount`:
+
+```json
+{
+  "leaderboard": [
+    { "rank": 1, "userId": 7, "name": "Asha", "totalAmount": 1250.5 },
+    { "rank": 2, "userId": 3, "name": "Ravi", "totalAmount": 900 }
+  ]
+}
+```
+
+Users with no expenses are not ranked. The deterministic `users.id` tie-breaker
+keeps equal totals stable. The premium dashboard auto-loads the leaderboard,
+highlights the signed-in user's row, and lets the user refresh it with **Show
+Leaderboard**.
 
 ### `POST /api/premium/orders`
 
@@ -240,7 +276,9 @@ abandoned attempt.
 
 ## Dashboard flow
 
-1. The dashboard fetches `/api/premium/status`.
+1. The dashboard fetches `/api/me` and `/api/premium/status`. If either reports
+   `isPremium: true`, the **You are a premium user now** headline and **Show
+   Leaderboard** button appear, and the premium leaderboard loads automatically.
 2. If the user is not premium, the server says payments are enabled, and a
    valid server price exists, the upper-right **Buy Premium Membership** button
    appears with that price.
@@ -260,7 +298,8 @@ abandoned attempt.
    Only that response can produce `Transaction successful` or
    `TRANSACTION FAILED`.
 6. On verified success, the dashboard re-fetches premium status, shows the
-   premium badge, and hides the purchase button. The state survives refresh,
+   premium badge and **You are a premium user now** headline, loads the
+   leaderboard, and hides the purchase button. The state survives refresh,
    logout, and a later login because it is stored in MySQL.
 
 Redirect mode is also handled conservatively: the page asks the user to refresh
@@ -310,7 +349,10 @@ The premium coverage includes:
 - forged, missing, and tampered webhook signatures;
 - webhook payload status not being trusted;
 - successful-order protection and idempotent replay;
-- premium badge state before and after a fresh login;
+- premium badge and **You are a premium user now** headline state before and
+  after a fresh login;
+- premium-only leaderboard access, purchase activation, total-spend ranking,
+  safe response fields, and current-user highlighting;
 - the frontend sandbox SDK URL, server-driven price, and backend-verification
   contract.
 
