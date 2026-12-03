@@ -3,6 +3,7 @@
 const crypto = require("node:crypto");
 const { sequelize } = require("../config/database");
 const { getPaymentConfig, getPublicPaymentConfig } = require("../config/payments");
+const Expense = require("../models/expense");
 const Order = require("../models/order");
 const User = require("../models/user");
 const cashfreeService = require("../services/cashfree");
@@ -73,16 +74,33 @@ async function getPremiumStatus(request, response) {
 
 async function getLeaderboard(request, response) {
   try {
-    const rows = await sequelize.query(
-      `SELECT u.id AS userId,
-              u.name AS name,
-              CAST(COALESCE(SUM(e.amount), 0) AS DECIMAL(12, 2)) AS totalAmount
-         FROM users AS u
-         JOIN expenses AS e ON e.user_id = u.id
-        GROUP BY u.id, u.name
-        ORDER BY totalAmount DESC, u.id ASC`,
-      { type: sequelize.QueryTypes.SELECT }
-    );
+    // One grouped join computes every user's total. Eager loading avoids the
+    // N+1 pattern of fetching users and then summing expenses for each one.
+    const rows = await User.findAll({
+      attributes: [
+        ["id", "userId"],
+        "name",
+        [
+          sequelize.fn("SUM", sequelize.col("expenses.amount")),
+          "totalAmount",
+        ],
+      ],
+      include: [
+        {
+          model: Expense,
+          as: "expenses",
+          attributes: [],
+          required: true,
+        },
+      ],
+      group: [sequelize.col("User.id"), sequelize.col("User.name")],
+      order: [
+        [sequelize.literal("totalAmount"), "DESC"],
+        [sequelize.col("User.id"), "ASC"],
+      ],
+      raw: true,
+      subQuery: false,
+    });
 
     const leaderboard = rows.map((row, index) => ({
       rank: index + 1,

@@ -410,6 +410,49 @@ test("leaderboard ranks users by total spending with safe fields", async () => {
   });
 });
 
+test("leaderboard uses one grouped eager-loaded join instead of N+1 queries", async () => {
+  const { jar, user } = await createLoggedInUser("leaderboard-join");
+
+  await User.update(
+    { isPremium: true, premiumActivatedAt: new Date() },
+    { where: { id: user.id } }
+  );
+
+  const added = await addExpense(jar, {
+    amount: "42.00",
+    description: "Leaderboard join verification expense",
+    category: "Food",
+  });
+  assert.equal(added.status, 201);
+
+  const queries = [];
+  const originalLogging = sequelize.options.logging;
+  sequelize.options.logging = (sql) => queries.push(sql);
+
+  try {
+    const response = await jar.fetchWithCookies(
+      `${baseUrl.value}/api/premium/leaderboard`
+    );
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.ok(body.leaderboard.some((entry) => entry.userId === user.id));
+  } finally {
+    sequelize.options.logging = originalLogging;
+  }
+
+  // Authentication uses one user lookup. The leaderboard itself must add only
+  // one aggregate query, regardless of how many users or expenses exist.
+  const expenseQueries = queries.filter((sql) =>
+    /join\s+`expenses`/i.test(sql)
+  );
+
+  assert.equal(expenseQueries.length, 1);
+  assert.match(expenseQueries[0], /sum\(`expenses`\.`amount`\)/i);
+  assert.match(expenseQueries[0], /group by/i);
+  assert.match(expenseQueries[0], /order by totalamount desc/i);
+  assert.doesNotMatch(expenseQueries[0], /`email`|`password`/i);
+});
+
 test("premium state survives a fresh login and grants leaderboard access", async () => {
   const { user, email, password } = await createLoggedInUser(
     "premium-relogin"

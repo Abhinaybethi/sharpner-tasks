@@ -144,17 +144,42 @@ persists after a refresh and a fresh login.
 ### `GET /api/premium/leaderboard`
 
 Authenticated and premium-only; `requirePremium` returns `401` without a JWT and
-`403` for a non-premium user. The controller aggregates expenses by user:
+`403` for a non-premium user. One eager-loaded `User.findAll` query computes all
+totals in the database:
 
-```sql
-SELECT u.id AS userId,
-       u.name AS name,
-       CAST(COALESCE(SUM(e.amount), 0) AS DECIMAL(12, 2)) AS totalAmount
-  FROM users AS u
-  JOIN expenses AS e ON e.user_id = u.id
- GROUP BY u.id, u.name
- ORDER BY totalAmount DESC, u.id ASC
+```js
+const rows = await User.findAll({
+  attributes: [
+    ["id", "userId"],
+    "name",
+    [
+      sequelize.fn("SUM", sequelize.col("expenses.amount")),
+      "totalAmount",
+    ],
+  ],
+  include: [
+    {
+      model: Expense,
+      as: "expenses",
+      attributes: [],
+      required: true,
+    },
+  ],
+  group: [sequelize.col("User.id"), sequelize.col("User.name")],
+  order: [
+    [sequelize.literal("totalAmount"), "DESC"],
+    [sequelize.col("User.id"), "ASC"],
+  ],
+  raw: true,
+  subQuery: false,
+});
 ```
+
+This performs a single grouped `users`/`expenses` join. It does not fetch users
+first and then run one expense query per user (N+1), and it never loads email or
+password columns. `subQuery: false` keeps the generated statement flat.
+`required: true` keeps the existing behavior of ranking only users who have at
+least one expense.
 
 The response adds a 1-based `rank` and exposes only `rank`, `userId`, `name`,
 and `totalAmount`:
@@ -353,6 +378,7 @@ The premium coverage includes:
   after a fresh login;
 - premium-only leaderboard access, purchase activation, total-spend ranking,
   safe response fields, and current-user highlighting;
+- a single grouped eager-loaded join query with no per-user N+1 queries;
 - the frontend sandbox SDK URL, server-driven price, and backend-verification
   contract.
 

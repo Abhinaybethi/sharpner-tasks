@@ -375,8 +375,10 @@ The dashboard uses this response, together with `GET /api/me`, to show the exact
 #### `GET /api/premium/leaderboard`
 
 Authenticated and premium-only. Returns `401` without a JWT and `403` for a
-non-premium user. The SQL query sums each user's expenses and orders the result
-by total spend descending, with `users.id` as the deterministic tie-breaker:
+non-premium user. A single `User.findAll` eager-loaded join computes every
+user's expense sum in the database and orders the result by total spend
+descending, with `users.id` as the deterministic tie-breaker. This avoids the
+N+1 pattern of loading users and then querying expenses once per user:
 
 ```json
 {
@@ -387,9 +389,11 @@ by total spend descending, with `users.id` as the deterministic tie-breaker:
 }
 ```
 
-Only `rank`, `userId`, `name`, and `totalAmount` are exposed. The premium
-dashboard auto-loads this table and highlights the current user's row. The
-**Show Leaderboard** button refreshes it on demand.
+Only `id` and `name` are selected from `users`, plus the aggregate total; email
+and password are never loaded. The API maps the query rows to `rank`, `userId`,
+`name`, and `totalAmount`. The premium dashboard auto-loads this table and
+highlights the current user's row. The **Show Leaderboard** button refreshes it
+on demand.
 
 #### `POST /api/premium/orders`
 
@@ -616,6 +620,8 @@ Coverage includes:
   refresh, logout, and fresh login;
 - premium-only leaderboard access, total-spend ranking, safe response fields, and
   current-user highlighting;
+- one grouped eager-loaded join for the leaderboard, with no per-user N+1
+  queries;
 - frontend sandbox SDK URL, server-driven price, and backend-verification
   contract.
 
