@@ -491,6 +491,37 @@ td.delete-cell {
   box-shadow: 0 0 0 4px rgba(180, 35, 24, 0.14);
 }
 
+/* Expense action buttons -------------------------------------------------- */
+
+.edit-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2rem;
+  padding: 0 0.7rem;
+  border: 1px solid #2e7d32;
+  border-radius: 999px;
+  background: linear-gradient(145deg, #1b5e20, #145a29);
+  color: #ffffff;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease,
+    color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.edit-button:hover {
+  border-color: #1b5e20;
+  background: #1b5e20;
+  color: #ffffff;
+}
+
+.edit-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 4px rgba(76, 175, 80, 0.18);
+}
+
 /* Empty state ------------------------------------------------------------ */
 
 .empty-state {
