@@ -5,13 +5,17 @@ const { Sequelize, DataTypes } = require("sequelize");
 
 const sequelize = new Sequelize(
   process.env.DB_NAME || "expense_tracker",
-  process.env.DB_USER || "root",
+  process.env.DB_USER || "expense_app",
   process.env.DB_PASSWORD || "",
   {
     host: process.env.DB_HOST || "localhost",
     port: Number(process.env.DB_PORT || 3306),
     dialect: "mysql",
     logging: false,
+    dialectOptions: {
+      authPlugins: 'caching_sha2_password',
+      allowPublicKeyRetrieval: true,
+    },
     define: { underscored: true },
   }
 );

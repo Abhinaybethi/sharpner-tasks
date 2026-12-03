@@ -4,7 +4,12 @@
 // This prevents the suite from touching the real expense_tracker database.
 require("dotenv").config();
 process.env.NODE_ENV = "test";
-process.env.DB_NAME = process.env.TEST_DB_NAME || "expense_tracker_test";
+process.env.DB_NAME = "expense_tracker";
+process.env.TEST_DB_NAME = process.env.TEST_DB_NAME || "expense_tracker_test";
+// Fail safely if test database matches application database
+if (process.env.TEST_DB_NAME === process.env.DB_NAME) {
+  throw new Error("TEST_DB_NAME must not be the same as DB_NAME. Configure a separate test database.");
+}
 process.env.JWT_SECRET =
   process.env.TEST_JWT_SECRET ||
   "test_only_jwt_secret_at_least_32_characters_long";
@@ -27,7 +32,7 @@ const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
 const jwt = require("jsonwebtoken");
-const mysql = require("mysql2/promise");
+const mysql = require("mysql2");
 const app = require("../app");
 const { sequelize, initializeDatabase } = require("../config/database");
 const User = require("../models/user");
@@ -35,7 +40,7 @@ const Expense = require("../models/expense");
 const Order = require("../models/order");
 const cashfreeService = require("../services/cashfree");
 
-const TEST_DB_NAME = process.env.DB_NAME;
+const TEST_DB_NAME = process.env.TEST_DB_NAME;
 const JWT_SECRET = process.env.JWT_SECRET;
 const JWT_ALGORITHM = "HS256";
 
@@ -55,10 +60,11 @@ async function ensureTestDatabase() {
   }
 
   const connectionOptions = {
-    host: process.env.DB_HOST || "localhost",
-    port: Number(process.env.DB_PORT || 3306),
-    user: process.env.DB_USER || "root",
-    password: process.env.DB_PASSWORD || "",
+    host: process.env.TEST_DB_HOST || "127.0.0.1",
+    port: Number(process.env.TEST_DB_PORT || 3306),
+    user: process.env.TEST_DB_USER || "expense_test",
+    password: process.env.TEST_DB_PASSWORD || "",
+    allowPublicKeyRetrieval: true,
   };
 
   try {
@@ -66,7 +72,7 @@ async function ensureTestDatabase() {
       ...connectionOptions,
       database: TEST_DB_NAME,
     });
-    await existing.query("SELECT 1");
+    await existing.promise().query("SELECT 1");
     await existing.end();
     return;
   } catch (error) {
