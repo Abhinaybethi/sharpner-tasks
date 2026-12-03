@@ -20,19 +20,49 @@ const sequelize = new Sequelize(
   }
 );
 
+const TOTAL_EXPENSE_COLUMN = "total_expense";
+const TOTAL_EXPENSE_INDEX = "users_total_expense_idx";
+
 async function addColumnIfMissing(tableName, columnName, definition) {
   const queryInterface = sequelize.getQueryInterface();
   const description = await queryInterface.describeTable(tableName);
 
   if (!description[columnName]) {
     await queryInterface.addColumn(tableName, columnName, definition);
+    return true;
   }
+
+  return false;
+}
+
+async function addIndexIfMissing(tableName, indexName, fields) {
+  const queryInterface = sequelize.getQueryInterface();
+  const indexes = await queryInterface.showIndex(tableName);
+
+  if (!indexes.some((index) => index.name === indexName)) {
+    await queryInterface.addIndex(tableName, fields, { name: indexName });
+  }
+}
+
+async function backfillUserTotalExpenses() {
+  await sequelize.query(`
+    UPDATE users AS u
+    LEFT JOIN (
+      SELECT user_id,
+             CAST(COALESCE(SUM(amount), 0) AS DECIMAL(18, 2)) AS total_amount
+        FROM expenses
+       GROUP BY user_id
+    ) AS totals ON totals.user_id = u.id
+       SET u.total_expense = COALESCE(totals.total_amount, 0)
+  `);
 }
 
 /**
  * Non-destructive startup migration for databases that already contain the
  * users table. `sequelize.sync()` creates missing tables but does not add new
- * columns to existing tables, so premium fields are added explicitly.
+ * columns to an existing table, so premium and leaderboard fields are added
+ * explicitly. `initializeDatabase()` completes before the HTTP server starts
+ * listening, so no expense writes can race the one-time backfill.
  */
 async function migrateExistingSchema() {
   await addColumnIfMissing("users", "is_premium", {
@@ -45,6 +75,24 @@ async function migrateExistingSchema() {
     type: DataTypes.DATE,
     allowNull: true,
   });
+
+  const totalExpenseAdded = await addColumnIfMissing(
+    "users",
+    TOTAL_EXPENSE_COLUMN,
+    {
+      type: DataTypes.DECIMAL(18, 2),
+      allowNull: false,
+      defaultValue: 0,
+    }
+  );
+
+  await addIndexIfMissing("users", TOTAL_EXPENSE_INDEX, [
+    TOTAL_EXPENSE_COLUMN,
+  ]);
+
+  if (totalExpenseAdded) {
+    await backfillUserTotalExpenses();
+  }
 }
 
 async function initializeDatabase() {

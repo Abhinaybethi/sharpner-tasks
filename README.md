@@ -289,6 +289,10 @@ Ownership comes only from `request.user.id`. If a request includes `userId`, it
 is ignored. Success is `201` with the newly created expense. Validation failures
 are `400`; missing/invalid authentication is `401`; CSRF failure is `403`.
 
+The expense insert and `users.total_expense` increment run in one transaction
+with the owner row locked first. If either statement fails, both roll back. The
+increment uses SQL decimal arithmetic, never JavaScript floating point.
+
 Allowed categories: `Food`, `Petrol`, `Salary`, `Shopping`, `Travel`,
 `Utilities`, `Entertainment`, `Healthcare`, `Education`, `Rent`, `Other`.
 `Salary` is treated as an expense category for this assignment, not income.
@@ -312,6 +316,10 @@ expenses receives `{ "expenses": [] }`.
 Requires `X-CSRF-Token`. Deletes only when both the expense ID and the
 authenticated user ID match. Returns the same `404 Expense not found.` for a
 missing expense and for another user's expense.
+
+The owner row is locked before the expense row. The stored total is decremented
+in the same transaction as the delete, so a failure rolls back both. A repeated
+delete finds no expense and returns `404` without decrementing the total again.
 
 #### `PUT /expense/update-expense/:id`
 
@@ -357,6 +365,13 @@ Description rules: required after trimming, at most 255 characters.
 
 Ownership is enforced in the database query (`WHERE id = :id AND userId = :userId`). The same 404 response is returned for a missing expense and for another user's expense (no IDOR/BOLA vulnerability).
 
+PUT and PATCH lock the owner row, then the expense row, inside one transaction.
+The new amount is applied to `users.total_expense` as
+`+ CAST(:newAmount AS DECIMAL(18,2)) - CAST(:oldAmount AS DECIMAL(18,2))`, so the
+stored total moves by the exact difference without JavaScript float math. A
+PATCH that only changes `description` or `category` does not touch the total. A
+transaction failure rolls back both the expense update and the total adjustment.
+
 ### Premium membership payments
 
 The dashboard shows an upper-right **Buy Premium Membership** button with the
@@ -375,10 +390,26 @@ The dashboard uses this response, together with `GET /api/me`, to show the exact
 #### `GET /api/premium/leaderboard`
 
 Authenticated and premium-only. Returns `401` without a JWT and `403` for a
-non-premium user. A single `User.findAll` eager-loaded join computes every
-user's expense sum in the database and orders the result by total spend
-descending, with `users.id` as the deterministic tie-breaker. This avoids the
-N+1 pattern of loading users and then querying expenses once per user:
+non-premium user. The leaderboard reads the precomputed
+`users.total_expense` value with one `User.findAll` query. There is no `JOIN`,
+`SUM`, or `GROUP BY`, and no per-user follow-up query:
+
+```js
+const rows = await User.findAll({
+  attributes: ["id", "name", ["total_expense", "totalAmount"]],
+  where: { totalExpense: { [Op.gt]: 0 } },
+  order: [
+    [sequelize.col("total_expense"), "DESC"],
+    ["id", "ASC"],
+  ],
+  raw: true,
+});
+```
+
+The query is served by `users_total_expense_idx` and sorts by
+`total_expense DESC, id ASC` for deterministic tie handling. Only `id`, `name`,
+and the total are selected; email, password, and payment data are never loaded.
+The API maps the rows to the existing response shape:
 
 ```json
 {
@@ -389,11 +420,19 @@ N+1 pattern of loading users and then querying expenses once per user:
 }
 ```
 
-Only `id` and `name` are selected from `users`, plus the aggregate total; email
-and password are never loaded. The API maps the query rows to `rank`, `userId`,
-`name`, and `totalAmount`. The premium dashboard auto-loads this table and
-highlights the current user's row. The **Show Leaderboard** button refreshes it
-on demand.
+The premium dashboard auto-loads this table and highlights the current user's
+row. The **Show Leaderboard** button refreshes it on demand.
+
+Totals are kept current by every expense write, so the read path never
+recalculates them. To audit drift without changing data, run:
+
+```bash
+node scripts/reconcile-total-expenses.js
+```
+
+It lists users whose stored total differs from `SUM(expenses.amount)` and exits
+non-zero when it finds any. Add `--fix` to repair those totals with the same SQL
+aggregation used by the startup backfill.
 
 #### `POST /api/premium/orders`
 
@@ -434,11 +473,16 @@ Full payment design, sandbox setup, and limitations:
 | `password` | VARCHAR(255) | NOT NULL, bcrypt hash only |
 | `is_premium` | BOOLEAN | NOT NULL, default `false` |
 | `premium_activated_at` | DATETIME | Nullable, first verified activation |
+| `total_expense` | DECIMAL(18,2) | NOT NULL, default `0`, indexed for the leaderboard |
 | `created_at` | DATETIME | NOT NULL |
 | `updated_at` | DATETIME | NOT NULL |
 
-Premium columns are added by a startup migration only when missing. Existing
-rows retain `is_premium = false`.
+Premium and `total_expense` columns are added by a startup migration only when
+missing. Existing rows retain `is_premium = false`. When `total_expense` is
+first added, the migration backfills it from `SUM(expenses.amount)` per user.
+The migration runs inside `initializeDatabase()` before `app.listen()`, so the
+server cannot accept expense writes during the backfill. A separate
+`users_total_expense_idx` index supports the leaderboard ordering.
 
 ### `expenses`
 
@@ -543,7 +587,9 @@ cannot bypass authentication.
 6. A confirmed expense is added to the existing table immediately; the form
    resets and totals update.
 7. Deleting asks for confirmation, waits for the backend, then removes the row.
-8. Totals are calculated in integer paise to avoid floating-point drift.
+8. Every add/edit/delete updates `users.total_expense` inside the same database
+   transaction using SQL decimal arithmetic, so totals stay consistent without
+   JavaScript floating-point math.
 9. A `401` shows a session-expired message and redirects to login.
 
 ## Security controls
@@ -580,6 +626,16 @@ cannot bypass authentication.
 ```bash
 node --test tests/login.test.js tests/validation.test.js tests/expense-frontend.test.js tests/payment-unit.test.js
 ```
+
+### Focused leaderboard totals tests (requires MySQL credentials in `.env`)
+
+```bash
+node --test tests/leaderboard-totals.test.js
+```
+
+This file contains exactly five tests for the migration backfill, concurrent
+additions, duplicate-delete protection, PUT/PATCH adjustment plus rollback, and
+the single-query leaderboard read.
 
 ### Full suite (requires MySQL credentials in `.env`)
 
@@ -620,8 +676,9 @@ Coverage includes:
   refresh, logout, and fresh login;
 - premium-only leaderboard access, total-spend ranking, safe response fields, and
   current-user highlighting;
-- one grouped eager-loaded join for the leaderboard, with no per-user N+1
-  queries;
+- migration backfill, transactional add/edit/delete totals, exact decimal
+  adjustment, duplicate-delete protection, rollback on failure, and the
+  single `users`-table leaderboard query with no JOIN/SUM/GROUP BY;
 - frontend sandbox SDK URL, server-driven price, and backend-verification
   contract.
 

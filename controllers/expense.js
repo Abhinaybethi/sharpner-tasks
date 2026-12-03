@@ -1,5 +1,6 @@
 "use strict";
 
+const { sequelize } = require("../config/database");
 const Expense = require("../models/expense");
 
 const ALLOWED_CATEGORIES = new Set([
@@ -18,6 +19,80 @@ const ALLOWED_CATEGORIES = new Set([
 
 const MAX_DESCRIPTION_LENGTH = 255;
 const MAX_AMOUNT = 9999999999.99; // DECIMAL(12,2)
+const TOTAL_EXPENSE_TYPE = "DECIMAL(18,2)";
+
+/**
+ * Locks the owner row before any expense row so every amount-changing request
+ * acquires locks in the same order (users -> expenses). This consistent order
+ * is what keeps concurrent add/edit/delete requests from deadlocking.
+ */
+async function lockUserForTotalUpdate(userId, transaction) {
+  const rows = await sequelize.query(
+    "SELECT id FROM users WHERE id = :userId FOR UPDATE",
+    {
+      replacements: { userId },
+      transaction,
+      type: sequelize.QueryTypes.SELECT,
+    }
+  );
+
+  if (rows.length === 0) {
+    const error = new Error("Authenticated user no longer exists.");
+    error.statusCode = 404;
+    throw error;
+  }
+}
+
+// All monetary updates are expressed as SQL decimal arithmetic. Amounts are
+// never converted to JavaScript numbers, which would reintroduce float error.
+async function incrementUserTotal(userId, amount, transaction) {
+  await sequelize.query(
+    `UPDATE users
+        SET total_expense = CAST(total_expense AS ${TOTAL_EXPENSE_TYPE})
+                          + CAST(:amount AS ${TOTAL_EXPENSE_TYPE})
+      WHERE id = :userId`,
+    {
+      replacements: { userId, amount: String(amount) },
+      transaction,
+    }
+  );
+}
+
+async function decrementUserTotal(userId, amount, transaction) {
+  await sequelize.query(
+    `UPDATE users
+        SET total_expense = CAST(total_expense AS ${TOTAL_EXPENSE_TYPE})
+                          - CAST(:amount AS ${TOTAL_EXPENSE_TYPE})
+      WHERE id = :userId`,
+    {
+      replacements: { userId, amount: String(amount) },
+      transaction,
+    }
+  );
+}
+
+async function applyUserTotalDifference(
+  userId,
+  newAmount,
+  oldAmount,
+  transaction
+) {
+  await sequelize.query(
+    `UPDATE users
+        SET total_expense = CAST(total_expense AS ${TOTAL_EXPENSE_TYPE})
+                          + CAST(:newAmount AS ${TOTAL_EXPENSE_TYPE})
+                          - CAST(:oldAmount AS ${TOTAL_EXPENSE_TYPE})
+      WHERE id = :userId`,
+    {
+      replacements: {
+        userId,
+        newAmount: String(newAmount),
+        oldAmount: String(oldAmount),
+      },
+      transaction,
+    }
+  );
+}
 
 function toPublicExpense(expense) {
   return {
@@ -107,11 +182,25 @@ async function addExpense(request, response) {
   }
 
   try {
-    const expense = await Expense.create({
-      amount: String(amount).trim(),
-      description: description.trim(),
-      category,
-      userId,
+    const normalizedAmount = String(amount).trim();
+
+    const expense = await sequelize.transaction(async (transaction) => {
+      // Lock ordering: owner row first, then the new expense insert.
+      await lockUserForTotalUpdate(userId, transaction);
+
+      const created = await Expense.create(
+        {
+          amount: normalizedAmount,
+          description: description.trim(),
+          category,
+          userId,
+        },
+        { transaction }
+      );
+
+      await incrementUserTotal(userId, normalizedAmount, transaction);
+
+      return created;
     });
 
     return response.status(201).json({
@@ -159,13 +248,31 @@ async function deleteExpense(request, response) {
   }
 
   try {
-    // Both ID and authenticated user ID are required. Same 404 is returned
-    // for a missing expense and for another user's expense (no IDOR/BOLA).
-    const deletedCount = await Expense.destroy({
-      where: { id: expenseId, userId },
+    const deleted = await sequelize.transaction(async (transaction) => {
+      // Lock ordering: owner row first, then the expense row.
+      await lockUserForTotalUpdate(userId, transaction);
+
+      // Both ID and authenticated user ID are required. Same 404 is returned
+      // for a missing expense and for another user's expense (no IDOR/BOLA).
+      const expense = await Expense.findOne({
+        where: { id: expenseId, userId },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (!expense) {
+        return null;
+      }
+
+      // A second delete request finds no row and therefore cannot decrement
+      // the total twice.
+      await decrementUserTotal(userId, expense.amount, transaction);
+      await expense.destroy({ transaction });
+
+      return expense;
     });
 
-    if (deletedCount === 0) {
+    if (!deleted) {
       return response.status(404).json({ message: "Expense not found." });
     }
 
@@ -210,23 +317,49 @@ async function updateExpense(request, response) {
   }
 
   try {
-    // Both expense ID AND authenticated user ID are required.
-    // Same 404 is returned for a missing expense and for another user's expense
-    // (no IDOR/BOLA vulnerability).
-    const [updatedCount] = await Expense.update(
-      {
-        amount: String(amount).trim(),
-        description: description.trim(),
-        category,
-      },
-      { where: { id: expenseId, userId } }
-    );
+    const normalizedAmount = String(amount).trim();
 
-    if (updatedCount === 0) {
+    const updated = await sequelize.transaction(async (transaction) => {
+      // Lock ordering: owner row first, then the expense row.
+      await lockUserForTotalUpdate(userId, transaction);
+
+      // Both expense ID AND authenticated user ID are required.
+      // Same 404 is returned for a missing expense and for another user's
+      // expense (no IDOR/BOLA vulnerability).
+      const expense = await Expense.findOne({
+        where: { id: expenseId, userId },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (!expense) {
+        return null;
+      }
+
+      const oldAmount = expense.get("amount");
+
+      await expense.update(
+        {
+          amount: normalizedAmount,
+          description: description.trim(),
+          category,
+        },
+        { transaction }
+      );
+
+      await applyUserTotalDifference(
+        userId,
+        normalizedAmount,
+        oldAmount,
+        transaction
+      );
+
+      return expense;
+    });
+
+    if (!updated) {
       return response.status(404).json({ message: "Expense not found." });
     }
-
-    const updated = await Expense.findOne({ where: { id: expenseId, userId } });
 
     return response.status(200).json({
       message: "Expense updated successfully.",
@@ -295,18 +428,43 @@ async function patchExpense(request, response) {
   }
 
   try {
-    // Both expense ID AND authenticated user ID are required.
-    // Same 404 is returned for a missing expense and for another user's expense
-    // (no IDOR/BOLA vulnerability).
-    const [updatedCount] = await Expense.update(providedFields, {
-      where: { id: expenseId, userId },
+    const updated = await sequelize.transaction(async (transaction) => {
+      // Lock ordering: owner row first, then the expense row.
+      await lockUserForTotalUpdate(userId, transaction);
+
+      // Both expense ID AND authenticated user ID are required.
+      // Same 404 is returned for a missing expense and for another user's
+      // expense (no IDOR/BOLA vulnerability).
+      const expense = await Expense.findOne({
+        where: { id: expenseId, userId },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (!expense) {
+        return null;
+      }
+
+      const oldAmount = expense.get("amount");
+
+      await expense.update(providedFields, { transaction });
+
+      // Description/category-only patches leave the stored total untouched.
+      if (providedFields.amount !== undefined) {
+        await applyUserTotalDifference(
+          userId,
+          providedFields.amount,
+          oldAmount,
+          transaction
+        );
+      }
+
+      return expense;
     });
 
-    if (updatedCount === 0) {
+    if (!updated) {
       return response.status(404).json({ message: "Expense not found." });
     }
-
-    const updated = await Expense.findOne({ where: { id: expenseId, userId } });
 
     return response.status(200).json({
       message: "Expense partially updated successfully.",

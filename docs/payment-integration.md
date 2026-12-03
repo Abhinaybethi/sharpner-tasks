@@ -144,42 +144,32 @@ persists after a refresh and a fresh login.
 ### `GET /api/premium/leaderboard`
 
 Authenticated and premium-only; `requirePremium` returns `401` without a JWT and
-`403` for a non-premium user. One eager-loaded `User.findAll` query computes all
-totals in the database:
+`403` for a non-premium user. Each expense write keeps `users.total_expense`
+current, so the leaderboard is one indexed read of the `users` table:
 
 ```js
 const rows = await User.findAll({
-  attributes: [
-    ["id", "userId"],
-    "name",
-    [
-      sequelize.fn("SUM", sequelize.col("expenses.amount")),
-      "totalAmount",
-    ],
-  ],
-  include: [
-    {
-      model: Expense,
-      as: "expenses",
-      attributes: [],
-      required: true,
-    },
-  ],
-  group: [sequelize.col("User.id"), sequelize.col("User.name")],
+  attributes: ["id", "name", ["total_expense", "totalAmount"]],
+  where: { totalExpense: { [Op.gt]: 0 } },
   order: [
-    [sequelize.literal("totalAmount"), "DESC"],
-    [sequelize.col("User.id"), "ASC"],
+    [sequelize.col("total_expense"), "DESC"],
+    ["id", "ASC"],
   ],
   raw: true,
-  subQuery: false,
 });
 ```
 
-This performs a single grouped `users`/`expenses` join. It does not fetch users
-first and then run one expense query per user (N+1), and it never loads email or
-password columns. `subQuery: false` keeps the generated statement flat.
-`required: true` keeps the existing behavior of ranking only users who have at
-least one expense.
+There is no `JOIN`, `SUM`, `GROUP BY`, or per-user N+1 query. The
+`users_total_expense_idx` index serves the ordering, and `id ASC` breaks ties
+deterministically. Only `id`, `name`, and the total are selected; email,
+password, and payment data are never loaded. Users with no expenses have a
+stored total of `0` and stay out of the ranking, matching the previous behavior.
+
+Add/delete/PUT/PATCH lock the owner row before the expense row and adjust
+`total_expense` in the same transaction using `CAST(... AS DECIMAL(18,2))`
+arithmetic. PATCH requests that only change description/category leave the total
+untouched. `scripts/reconcile-total-expenses.js` reports drift between the stored
+totals and `SUM(expenses.amount)` and can repair it with `--fix`.
 
 The response adds a 1-based `rank` and exposes only `rank`, `userId`, `name`,
 and `totalAmount`:
@@ -378,7 +368,8 @@ The premium coverage includes:
   after a fresh login;
 - premium-only leaderboard access, purchase activation, total-spend ranking,
   safe response fields, and current-user highlighting;
-- a single grouped eager-loaded join query with no per-user N+1 queries;
+- a single precomputed `users`-table leaderboard query with no JOIN/SUM/GROUP BY,
+  plus transactional totals and a reconciliation script;
 - the frontend sandbox SDK URL, server-driven price, and backend-verification
   contract.
 

@@ -46,10 +46,18 @@ const User = sequelize.define(
       type: DataTypes.DATE,
       allowNull: true,
     },
+    totalExpense: {
+      type: DataTypes.DECIMAL(18, 2),
+      allowNull: false,
+      defaultValue: 0,
+    },
   },
   {
     tableName: "users",
     timestamps: true,
+    // The leaderboard index is created by the startup migration. Keeping it out
+    // of the model avoids `sync()` trying to index a column that an older
+    // database has not received yet.
     hooks: {
       beforeValidate(user) {
         if (typeof user.name === "string") {

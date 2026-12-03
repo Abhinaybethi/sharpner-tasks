@@ -1,9 +1,9 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { Op } = require("sequelize");
 const { sequelize } = require("../config/database");
 const { getPaymentConfig, getPublicPaymentConfig } = require("../config/payments");
-const Expense = require("../models/expense");
 const Order = require("../models/order");
 const User = require("../models/user");
 const cashfreeService = require("../services/cashfree");
@@ -74,37 +74,23 @@ async function getPremiumStatus(request, response) {
 
 async function getLeaderboard(request, response) {
   try {
-    // One grouped join computes every user's total. Eager loading avoids the
-    // N+1 pattern of fetching users and then summing expenses for each one.
+    // The total is already stored on the user row, so the leaderboard needs a
+    // single indexed read of `users`: no JOIN, SUM, GROUP BY or N+1 queries.
     const rows = await User.findAll({
-      attributes: [
-        ["id", "userId"],
-        "name",
-        [
-          sequelize.fn("SUM", sequelize.col("expenses.amount")),
-          "totalAmount",
-        ],
-      ],
-      include: [
-        {
-          model: Expense,
-          as: "expenses",
-          attributes: [],
-          required: true,
-        },
-      ],
-      group: [sequelize.col("User.id"), sequelize.col("User.name")],
+      attributes: ["id", "name", ["total_expense", "totalAmount"]],
+      // Users without expenses stored a total of 0. Keeping them out preserves
+      // the previous leaderboard behavior and lets the index serve the scan.
+      where: { totalExpense: { [Op.gt]: 0 } },
       order: [
-        [sequelize.literal("totalAmount"), "DESC"],
-        [sequelize.col("User.id"), "ASC"],
+        [sequelize.col("total_expense"), "DESC"],
+        ["id", "ASC"],
       ],
       raw: true,
-      subQuery: false,
     });
 
     const leaderboard = rows.map((row, index) => ({
       rank: index + 1,
-      userId: Number(row.userId),
+      userId: Number(row.id),
       name: row.name,
       totalAmount: Number(row.totalAmount),
     }));
