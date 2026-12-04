@@ -51,6 +51,15 @@
             <span aria-hidden="true">🏆</span> Leaderboard
           </button>
 
+          <button
+            class="nav-button reports-button"
+            id="reports-button"
+            type="button"
+            hidden
+          >
+            <span aria-hidden="true">📊</span> Reports
+          </button>
+
           <span class="user-greeting" id="user-greeting">
             <span class="user-avatar" aria-hidden="true">₹</span>
             <span class="user-greeting__text">
@@ -428,6 +437,110 @@
             hidden
           ></p>
         </section>
+
+        <!-- Reports section (premium feature) -->
+        <section
+          class="panel panel--reports"
+          id="reports-panel"
+          aria-labelledby="reports-title"
+          hidden
+        >
+          <div class="panel-heading panel-heading--split">
+            <div>
+              <p class="eyebrow">Financial Reports</p>
+              <h2 id="reports-title">Reports</h2>
+            </div>
+            <div class="panel-actions">
+              <button type="button" class="button button--secondary button--small" id="prev-period-btn" aria-label="Previous period">
+                ←
+              </button>
+              <button type="button" class="button button--secondary button--small" id="next-period-btn" aria-label="Next period">
+                →
+              </button>
+            </div>
+          </div>
+
+          <div class="reports-content" id="reports-content">
+            <!-- Report tabs -->
+            <div class="report-tabs" id="report-tabs">
+              <button class="report-tab button is-active" data-tab="daily">Daily</button>
+              <button class="report-tab button" data-tab="weekly">Weekly</button>
+              <button class="report-tab button" data-tab="monthly">Monthly</button>
+            </div>
+
+            <!-- Report cards -->
+            <div class="report-cards" id="report-cards">
+              <div class="report-card report-card--income" id="report-card-income">
+                <div class="report-card__top">
+                  <span class="report-card__icon" aria-hidden="true">₹</span>
+                  <span class="report-label">Total Income</span>
+                </div>
+                <p class="report-card__value" id="total-income">₹0.00</p>
+                <p class="report-card__subtitle" id="income-note" hidden>No income records yet</p>
+              </div>
+              <div class="report-card report-card--expense" id="report-card-expense">
+                <div class="report-card__top">
+                  <span class="report-card__icon" aria-hidden="true">₹</span>
+                  <span class="report-label">Total Expenses</span>
+                </div>
+                <p class="report-card__value" id="total-expenses">₹0.00</p>
+              </div>
+              <div class="report-card report-card--net" id="report-card-net">
+                <div class="report-card__top">
+                  <span class="report-card__icon" aria-hidden="true">₹</span>
+                  <span class="report-label">Net Balance</span>
+                </div>
+                <p class="report-card__value" id="net-balance">₹0.00</p>
+              </div>
+            </div>
+
+            <!-- Category breakdown -->
+            <div class="category-breakdown" id="category-breakdown" hidden>
+              <h3 class="section-heading">Expense by Category</h3>
+              <div class="category-list" id="category-list"></div>
+            </div>
+
+          <!-- Download Report button -->
+          <div class="download-report-wrapper" id="download-report-wrapper">
+            <button
+              class="download-report-btn"
+              id="download-report-btn"
+              type="button"
+              aria-label="Download report"
+              disabled
+            >
+              <span aria-hidden="true">↓</span> Download Report
+            </button>
+            <p class="download-report__note" id="download-report-note">
+              File generation coming in next assignment
+            </p>
+          </div>
+
+          <!-- Transaction table -->
+          <div class="transaction-table" id="transaction-table">
+              <h3 class="section-heading">All Transactions</h3>
+              <table id="transaction-table" class="is-empty" aria-label="Transactions">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Description</th>
+                    <th>Category</th>
+                    <th>Type</th>
+                    <th>Amount</th>
+                  </tr>
+                </thead>
+                <tbody id="transaction-table-body"></tbody>
+              </table>
+              <div id="empty-transactions" class="empty-state" hidden>
+                <span class="empty-state__icon" aria-hidden="true">₹</span>
+                <span class="empty-state__title">No transactions</span>
+                <p>Add expenses to see them here.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <!-- End Reports section -->
+
       </main>
 
       <footer class="app-footer">

@@ -6,6 +6,7 @@ const express = require("express");
 const path = require("path");
 const cookieParser = require("cookie-parser");
 const userRoutes = require("./routes/user");
+const forgotPasswordRoutes = require("./routes/forgotPassword");
 const expenseRoutes = require("./routes/expense");
 const premiumRoutes = require("./routes/premium");
 const aiRoutes = require("./routes/ai");

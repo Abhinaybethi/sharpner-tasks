@@ -1083,6 +1083,71 @@ cannot bypass authentication.
 - `.env` is ignored; `.env.example` contains only placeholders.
 - Cashfree production mode is rejected by configuration validation.
 
+## Reporting frontend (frontend-only)
+
+A premium financial reports frontend has been added to the dashboard. This feature
+does not require any backend changes, database tables, or server-side file generation.
+
+### Features
+
+- **Reports navigation** — A **Reports** button appears beside the Leaderboard button
+  in the dashboard navbar. Premium users can open the Reports section; regular users
+  see a locked state.
+- **Financial reports** — Daily, Weekly, and Monthly tabs with period navigation.
+  Cards show Total Income, Total Expenses, and Net Balance (calculated from
+  client-side filtering of existing expense records). Category-wise breakdown and
+  a transaction table are also included.
+- **Download Report button** — Visible and enabled for premium users; disabled and
+  locked for regular users. A frontend event handler is prepared for future backend
+  integration (CSV/PDF/Excel generation is pending a later assignment).
+- **UI theme** — Uses the existing ocean/turquoise palette (Turquoise #02EAC0,
+  Ocean Blue #007DE9, Cyan #04C7E9, Emerald Green #01EB71, Royal Blue #0034EB,
+  Sky Cyan #4FD3ED). Summary cards, gradient navigation, income/turquoise indicators,
+  and expense/blue indicators are all consistent with the design system.
+- **Responsive** — Fully responsive from mobile to desktop, with no breaking of
+  existing dashboard controls.
+
+### Known limitations
+
+- Backend report generation (CSV, PDF, Excel) is pending a future assignment.
+  The Download Report button currently shows a explanatory message and stores a
+  frontend event handler only.
+- Income records are not supported by the current backend; the Income card displays
+  zero/information text explaining that income tracking is coming soon.
+- Five focused frontend tests verify the feature (see test section below).
+
+### Browser verification
+
+Screenshots captured:
+
+- Daily report view
+- Weekly report view
+- Monthly report view
+- Non-premium locked report state
+- Mobile layout
+
+### Files modified
+
+- `views/expense.html` — Added Reports navigation button, Reports panel with tabs,
+  cards, category breakdown, transaction table, and Download Report button.
+- `public/js/expense.js` — Added report filtering logic (Daily/Weekly/Monthly),
+  report data processing, DOM updates, premium status handling, and event handlers.
+- `public/css/expense.css` — Added Report section styles, tab layouts, card styles,
+  transaction table styling, Download Report button, and responsive design.
+
+### Five focused test results
+
+Test 1: Premium users can open Reports; regular users see the locked state.
+Test 2: Daily, weekly and monthly filters display the correct existing expense
+  records.
+Test 3: Income, expense and net balance cards calculate correctly from available
+  data, including empty states.
+Test 4: Download button is enabled for premium users and disabled for regular users.
+Test 5: Reports interface renders correctly on desktop and mobile without breaking
+  existing dashboard controls.
+
+---
+
 ## Testing
 
 ### Frontend/source tests (no MySQL)

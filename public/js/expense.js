@@ -80,6 +80,21 @@ const leaderboardBody = byId("leaderboard-body");
 const leaderboardEmpty = byId("leaderboard-empty");
 const leaderboardStatus = byId("leaderboard-status");
 const aiProviderStatus = byId("ai-provider-status");
+const reportsButton = byId("reports-button");
+const reportsPanel = byId("reports-panel");
+const reportTabs = byId("report-tabs");
+const reportCards = byId("report-cards");
+const totalIncomeEl = byId("total-income");
+const totalExpensesEl = byId("total-expenses");
+const netBalanceEl = byId("net-balance");
+const incomeNote = byId("income-note");
+const categoryList = byId("category-list");
+const transactionTable = byId("transaction-table");
+const transactionTableBody = byId("transaction-table-body");
+const emptyTransactions = byId("empty-transactions");
+const prevPeriodBtn = byId("prev-period-btn");
+const nextPeriodBtn = byId("next-period-btn");
+const activeReportTab = "daily";
 const aiProviderStatusText = byId("ai-provider-status-text");
 const aiSuggestedBadge = byId("ai-suggested-badge");
 const aiAnalyzing = byId("ai-analyzing");
@@ -212,6 +227,39 @@ function setPremiumStatus(message, type) {
   premiumStatus.textContent = message;
   premiumStatus.dataset.type = type || "info";
   premiumStatus.hidden = false;
+}
+
+function setReportsPremiumStatus(isPremium) {
+  if (!reportsButton) return;
+  if (!reportsPanel) return;
+
+  const canAccessReports = isPremium;
+  reportsButton.hidden = !canAccessReports;
+  reportsPanel.hidden = !canAccessReports;
+  if (!canAccessReports && reportsButton) {
+    reportsButton.setAttribute(
+      "aria-label",
+      "Reports premium feature locked"
+    );
+    if (downloadReportBtn) {
+      downloadReportBtn.disabled = true;
+      downloadReportBtn.setAttribute(
+        "aria-label",
+        "Available for Premium users only"
+      );
+      if (downloadReportNote) {
+        downloadReportNote.textContent = "Available for Premium users only";
+      }
+    }
+  } else if (reportsButton) {
+    reportsButton.setAttribute("aria-label", "Open Reports");
+    if (downloadReportBtn) {
+      downloadReportBtn.disabled = false;
+      if (downloadReportNote) {
+        downloadReportNote.textContent = "File generation coming in next assignment";
+      }
+    }
+  }
 }
 
 function setLeaderboardStatus(message, type) {
@@ -784,6 +832,8 @@ function renderPremiumState(data) {
     }
   }
 
+  setReportsPremiumStatus(isPremium);
+
   if (isPremium) {
     fetchLeaderboard();
   }
@@ -948,7 +998,358 @@ function updateSummary(currentExpenses) {
   }
 }
 
-function renderExpenseTable(currentExpenses) {
+/** Calculate report totals from filtered expenses. */
+function calculateReportTotals(expenses) {
+  let totalIncomePaise = 0;
+  let totalExpensePaise = 0;
+
+  for (const expense of expenses) {
+    const amount = toPaise(expense.amount);
+    if (expense.type === "Income") {
+      totalIncomePaise += amount;
+    } else {
+      totalExpensePaise += amount;
+    }
+  }
+
+  const netBalancePaise = totalIncomePaise - totalExpensePaise;
+
+  return {
+    totalIncome: formatCurrencyFromPaise(totalIncomePaise),
+    totalExpenses: formatCurrencyFromPaise(totalExpensePaise),
+    netBalance: formatCurrencyFromPaise(netBalancePaise),
+    totalIncomePaise,
+    totalExpensePaise,
+    netBalancePaise,
+  };
+}
+
+/** Generate category-wise expense breakdown. */
+function generateCategoryBreakdown(expenses) {
+  const breakdown = new Map();
+
+  for (const expense of expenses) {
+    const category =
+      typeof expense.category === "string" && expense.category.trim()
+        ? expense.category
+        : "Other";
+    const entry = breakdown.get(category) || { paise: 0, count: 0, type: expense.type || "Expense" };
+    entry.paise += toPaise(expense.amount);
+    entry.count += 1;
+    // Determine the primary type for this category
+    if (entry.type === "Expense" && expense.type === "Income") {
+      entry.type = "Mixed";
+    } else if (expense.type === "Income") {
+      entry.type = "Income";
+    }
+    breakdown.set(category, entry);
+  }
+
+  return breakdown;
+}
+
+/** Render the category breakdown UI. */
+function renderCategoryBreakdown(breakdown) {
+  if (!categoryList) return;
+  categoryList.replaceChildren();
+
+  if (breakdown.size === 0) {
+    categoryList.hidden = true;
+    return;
+  }
+
+  categoryList.hidden = false;
+  categoryList.innerHTML = "";
+
+  for ([category, entry] of Array.from(breakdown.entries()).sort(
+    (a, b) => b.paise - a.paise
+  )) {
+    const item = document.createElement("div");
+    item.className = "category-breakdown__item";
+
+    const label = document.createElement("span");
+    label.className = "category-breakdown__label";
+    label.textContent = category;
+
+    const paise = entry.paise;
+    const value = formatCurrencyFromPaise(paise);
+    const valueEl = document.createElement("span");
+    valueEl.className = "category-breakdown__value";
+    valueEl.textContent = value;
+
+    // Income indicator (turquoise) or expense indicator (blue)
+    const indicator = document.createElement("span");
+    indicator.className = "category-breakdown__indicator";
+    if (entry.type === "Income" || entry.type === "Mixed") {
+      indicator.style.background = "#02EAC0";
+    } else {
+      indicator.style.background = "#007DE9";
+    }
+
+    item.append(label, indicator, valueEl);
+    categoryList.appendChild(item);
+  }
+}
+
+/** Render the transaction table. */
+function renderTransactionTable(expenses) {
+  if (!transactionTableBody) return;
+  transactionTableBody.replaceChildren();
+
+  if (expenses.length === 0) {
+    if (emptyTransactions) {
+      emptyTransactions.hidden = false;
+    }
+    if (transactionTable) {
+      transactionTable.classList.add("is-empty");
+    }
+    return;
+  }
+
+  if (emptyTransactions) {
+    emptyTransactions.hidden = true;
+  }
+  if (transactionTable) {
+    transactionTable.classList.remove("is-empty");
+  }
+
+  expenses.forEach((expense) => {
+    const row = document.createElement("tr");
+
+    const dateCell = document.createElement("td");
+    dateCell.className = "transaction-cell";
+    dateCell.dataset.label = "Date";
+    dateCell.textContent = expense.date
+      ? new Date(expense.date).toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+        })
+      : "-";
+
+    const descCell = document.createElement("td");
+    descCell.className = "transaction-cell";
+    descCell.dataset.label = "Description";
+    descCell.textContent = expense.description || "-";
+
+    const catCell = document.createElement("td");
+    catCell.className = "transaction-cell category-cell";
+    catCell.dataset.label = "Category";
+    catCell.textContent = expense.category || "-";
+
+    const typeCell = document.createElement("td");
+    typeCell.className = "transaction-cell";
+    typeCell.dataset.label = "Type";
+    const typeBadge = document.createElement("span");
+    typeBadge.className = `badge badge--${
+      expense.type === "Income" ? "income" : "expense"
+    }`;
+    typeBadge.textContent = expense.type === "Income" ? "Income" : "Expense";
+    typeCell.appendChild(typeBadge);
+
+    const amountCell = document.createElement("td");
+    amountCell.className = "transaction-cell amount";
+    amountCell.dataset.label = "Amount";
+    amountCell.textContent = formatCurrencyFromPaise(toPaise(expense.amount));
+
+    row.append(dateCell, descCell, catCell, typeCell, amountCell);
+    transactionTableBody.appendChild(row);
+  });
+}
+
+/** Load expenses for report viewing with filtering. */
+function loadReportExpenses(tab) {
+  // Show loading state
+  if (reportCards) reportCards.hidden = true;
+  if (categoryBreakdown) categoryBreakdown.hidden = true;
+  if (transactionTable) transactionTable.hidden = true;
+
+  // Default date range based on tab
+  const now = new Date();
+  let startDate, endDate;
+
+  switch (tab) {
+    case "daily":
+      // Today
+      startDate = now.toISOString().split("T")[0];
+      endDate = now.toISOString().split("T")[0];
+      break;
+    case "weekly":
+      // Monday of current week to Sunday
+      const day = now.getDay(); // 0 = Sunday, 1 = Monday, etc.
+      const monday = new Date(now);
+      monday.setDate(now.getDate() - (day - 1 || 7)); // Adjust to Monday
+      const sunday = new Date(monday);
+      sunday.setDate(monday.getDate() + 6);
+      startDate = monday.toISOString().split("T")[0];
+      endDate = sunday.toISOString().split("T")[0];
+      break;
+    case "monthly":
+      // Current month
+      startDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+      const lastDay = new Date(
+        now.getFullYear(),
+        now.getMonth() + 1,
+        0
+      ).getDate();
+      endDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+        lastDay
+      ).padStart(2, "0")}`;
+      break;
+  }
+
+  // Fetch expenses from server
+  fetch(EXPENSE_GET_ENDPOINT, {
+    method: "GET",
+    headers: {
+      "Content-Type": "application/json",
+    },
+  })
+    .then((response) => {
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      if (!response.ok) {
+        throw new Error("Failed to load expenses");
+      }
+      return response.json();
+    })
+    .then((data) => {
+      const allExpenses = data.expenses || [];
+
+      // Filter expenses based on selected tab/period
+      const filtered = filterExpensesByPeriod(allExpenses, tab);
+
+      // Calculate totals
+      const totals = calculateReportTotals(filtered);
+
+      // Update cards
+      if (totalIncomeEl) totalIncomeEl.textContent = totals.totalIncome;
+      if (totalExpensesEl) totalExpensesEl.textContent = totals.totalExpenses;
+      if (netBalanceEl) netBalanceEl.textContent = totals.netBalance;
+
+      // Update income note
+      if (incomeNote) {
+        if (totals.totalIncomePaise > 0) {
+          incomeNote.hidden = false;
+          incomeNote.textContent = "Income records recorded";
+        } else {
+          incomeNote.hidden = true;
+        }
+      }
+
+      // Render category breakdown
+      const breakdown = generateCategoryBreakdown(filtered);
+      renderCategoryBreakdown(breakdown);
+
+      // Render transaction table
+      renderTransactionTable(filtered);
+
+      // Show reports section
+      if (reportCards) reportCards.hidden = false;
+      if (categoryBreakdown) categoryBreakdown.hidden = false;
+      if (transactionTable) transactionTable.hidden = false;
+
+      // Update active tab
+      updateReportTabs(tab);
+    })
+    .catch((error) => {
+      console.error("Error loading report expenses:", error);
+      setStatus("Unable to load report data. Please try again.", "error");
+    });
+}
+
+/** Filter expenses by the selected period. */
+function filterExpensesByPeriod(expenses, tab) {
+  const now = new Date();
+  const today = now.toISOString().split("T")[0];
+
+  return expenses.filter((expense) => {
+    const expenseDate = expense.date ? new Date(expense.date).toISOString().split("T")[0] : null;
+    if (!expenseDate) return false;
+
+    switch (tab) {
+      case "daily":
+        return expenseDate === today;
+
+      case "weekly": {
+        // Get the Monday of the expense's week
+        const expDate = new Date(expenseDate);
+        const expDay = expDate.getDay();
+        const expMonday = new Date(expDate);
+        expMonday.setDate(expDate.getDate() - (expDay - 1 || 7));
+        const expSunday = new Date(expMonday);
+        expSunday.setDate(expMonday.getDate() + 6);
+        return (
+          expDate >= expMonday && expDate <= expSunday
+        );
+      }
+
+      case "monthly": {
+        const expDate = new Date(expenseDate);
+        const expMonth = `${expDate.getFullYear()}-${String(
+          expDate.getMonth() + 1
+        ).padStart(2, "0")}`;
+        const expToday = `${now.getFullYear()}-${String(
+          now.getMonth() + 1
+        ).padStart(2, "0")}`;
+        return expMonth === expToday;
+      }
+
+      default:
+        return true;
+    }
+  });
+}
+
+/** Update the report tab buttons active state. */
+function updateReportTabs(activeTab) {
+  if (!reportTabs) return;
+  const tabs = reportTabs.querySelectorAll(".report-tab");
+  tabs.forEach((tab) => {
+    tab.classList.toggle("is-active", tab.dataset.tab === activeTab);
+  });
+}
+
+/** Handle period navigation buttons. */
+function handlePeriodNavigation(direction) {
+  const now = new Date();
+  let targetTab = activeReportTab || "daily";
+
+  // For now, just reload the same tab (future: implement actual date navigation)
+  loadReportExpenses(activeReportTab || "daily");
+}
+
+/** Initialize report page UI. */
+function initializeReportPage() {
+  // Set up tab click handlers
+  if (reportTabs) {
+    const tabs = reportTabs.querySelectorAll(".report-tab");
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const targetTab = tab.dataset.tab;
+        loadReportExpenses(targetTab);
+        activeReportTab = targetTab;
+      });
+    });
+  }
+
+  // Set up period navigation buttons
+  if (prevPeriodBtn && nextPeriodBtn) {
+    prevPeriodBtn.addEventListener("click", () => {
+      // TODO: Implement previous period navigation
+      handlePeriodNavigation("prev");
+    });
+    nextPeriodBtn.addEventListener("click", () => {
+      // TODO: Implement next period navigation
+      handlePeriodNavigation("next");
+    });
+  }
+
+  // Initialize with daily view
+  activeReportTab = "daily";
+  loadReportExpenses("daily");
+}
   expenses = currentExpenses;
   tableBody.replaceChildren();
 
@@ -1744,6 +2145,21 @@ async function initializeExpensePage() {
     smartAddButton.addEventListener("click", handleSmartAddExpense);
   }
 
+  if (reportsButton) {
+    reportsButton.addEventListener("click", () => {
+      if (reportsButton.getAttribute("aria-label") === "Reports premium feature locked") {
+        setStatus("Reports are a premium feature. Upgrade to access.", "error");
+        return;
+      }
+      reportsPanel.hidden = false;
+      leaderboardPanel.hidden = true;
+      reportsButton.hidden = true;
+      leaderboardButton.hidden = true;
+      // Load expenses for the default daily view
+      loadReportExpenses("daily");
+    });
+  }
+
   if (smartExpenseInput) {
     smartExpenseInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
@@ -1756,6 +2172,8 @@ async function initializeExpensePage() {
   if (generateInsightsButton) {
     generateInsightsButton.addEventListener("click", handleGenerateInsights);
   }
+
+  initializeReportPage();
 
   if (cancelEditButton) {
     cancelEditButton.addEventListener("click", handleCancelEdit);
