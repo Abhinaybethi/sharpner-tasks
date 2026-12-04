@@ -3,7 +3,9 @@
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LOGIN_ENDPOINT = "/user/login";
 const FORGOT_PASSWORD_ENDPOINT = "/password/forgotpassword";
-const FORGOT_RESET_ENDPOINT = "/forgotpassword/resetpassword";
+// Reset password form action will use APP_BASE_URL injected by the server.
+// The forgot-password email link is constructed on the backend using the
+// APP_BASE_URL environment variable (e.g. http://localhost:3000/password/resetpassword/:requestId).
 
 /** Short-lived credentials prepared for the login API. */
 let loginDraft = null;

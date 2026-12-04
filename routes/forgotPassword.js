@@ -14,16 +14,22 @@ const router = express.Router();
 // generic message to prevent account enumeration.
 router.post("/forgotpassword", createForgotPasswordRequest);
 
-// Public, unauthenticated route. The request ID is part of the URL:
-//   GET /password/resetpassword/:requestId
-// The route verifies that the request exists, is still active, and returns
-// the user data so the frontend can render the password-reset form.
+// GET /forgotpassword/resetpassword/:requestId
+// Validates the token existence, expiration, and active status without
+// consuming it. The frontend uses this to display the password-reset form.
+// Never mark the token as inactive during GET.
 router.get("/resetpassword/:requestId", verifyResetLink);
 
-// Public, unauthenticated route. The user submits a new password through
-// this endpoint after clicking the reset link. The link ID is verified
-// in `verifyResetLink` (which already marks it inactive), and then the
-// password is updated.
+// POST /forgotpassword/resetpassword/:requestId
+// Performs the actual password reset. This endpoint:
+//   - Validates token existence, expiration, and active status
+ //   - Validates the new password
+ //   - Hashes the password using bcrypt
+ //   - Uses a managed Sequelize transaction
+ //   - Locks the reset request and user records
+ //   - Updates the password and invalidates the token atomically
+ //   - Invalidates other outstanding reset tokens for that user
+ //   - Increments passwordVersion to invalidate existing JWT sessions
 router.post("/resetpassword/:requestId", resetPassword);
 
 module.exports = router;

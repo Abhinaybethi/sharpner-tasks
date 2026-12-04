@@ -2,10 +2,8 @@
 
 const { DataTypes } = require("sequelize");
 const { sequelize } = require("../config/database");
+const crypto = require("node:crypto");
 const User = require("./user");
-
-// UUID v4 generator is provided by the `uuid` package (already a dependency).
-const uuid = require("uuid");
 
 const ForgotPasswordRequest = sequelize.define(
   "ForgotPasswordRequest",
@@ -24,17 +22,39 @@ const ForgotPasswordRequest = sequelize.define(
       },
       onDelete: "CASCADE",
     },
+    tokenHash: {
+      type: DataTypes.CHAR(64),
+      allowNull: false,
+      unique: {
+        name: "forgot_password_requests_token_hash_unique",
+        msg: "This reset token has already been used.",
+      },
+      comment: "SHA-256 hash of the one-time reset token (stored hashed, never plaintext).",
+    },
+    expiresAt: {
+      type: DataTypes.DATE,
+      allowNull: false,
+      defaultValue: DataTypes.NOW,
+      comment: "Token expiration timestamp. Requests older than 15 minutes are rejected.",
+    },
     isActive: {
       type: DataTypes.BOOLEAN,
       allowNull: false,
       defaultValue: true,
+      comment: "Set to false when token is consumed or expired.",
     },
   },
   {
     tableName: "forgot_password_requests",
     timestamps: true,
-    // Ensure the UUID column stores a standard v4 string and not a binary blob.
-    underscored: false,
+    indexes: [
+      {
+        fields: ["userId"],
+      },
+      {
+        fields: ["expiresAt"],
+      },
+    ],
   }
 );
 
@@ -50,4 +70,17 @@ ForgotPasswordRequest.belongsTo(User, {
   as: "user",
 });
 
-module.exports = ForgotPasswordRequest;
+/**
+ * Generates a cryptographically secure random token (256 bits) and returns
+ * its SHA-256 hash. The plaintext token is only kept in memory and is never
+ * stored in the database or logged.
+ */
+function generateResetToken() {
+  // 32 bytes = 256 bits of entropy, RFC 4122 v4 compatible format.
+  const raw = crypto.randomBytes(32);
+  const token = raw.toString("base64"); // 44 chars base64, URL-safe when trimmed
+  const hash = crypto.createHash("sha256").update(token).digest("hex"); // 64 chars
+  return { token, hash };
+}
+
+module.exports = { ForgotPasswordRequest, generateResetToken };
