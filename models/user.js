@@ -56,6 +56,7 @@ const User = sequelize.define(
       allowNull: false,
       defaultValue: 0,
       comment: "Incremented on every password change to invalidate existing JWT sessions.",
+      field: "passwordVersion",
     },
   },
   {

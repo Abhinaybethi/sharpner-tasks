@@ -21,6 +21,7 @@ const ForgotPasswordRequest = sequelize.define(
         key: "id",
       },
       onDelete: "CASCADE",
+      field: "userId",
     },
     tokenHash: {
       type: DataTypes.CHAR(64),
@@ -30,18 +31,33 @@ const ForgotPasswordRequest = sequelize.define(
         msg: "This reset token has already been used.",
       },
       comment: "SHA-256 hash of the one-time reset token (stored hashed, never plaintext).",
+      field: "tokenHash",
     },
     expiresAt: {
       type: DataTypes.DATE,
       allowNull: false,
       defaultValue: DataTypes.NOW,
       comment: "Token expiration timestamp. Requests older than 15 minutes are rejected.",
+      field: "expiresAt",
     },
     isActive: {
       type: DataTypes.BOOLEAN,
       allowNull: false,
       defaultValue: true,
       comment: "Set to false when token is consumed or expired.",
+      field: "isActive",
+    },
+    createdAt: {
+      type: DataTypes.DATE,
+      allowNull: false,
+      defaultValue: DataTypes.NOW,
+      field: "createdAt",
+    },
+    updatedAt: {
+      type: DataTypes.DATE,
+      allowNull: false,
+      defaultValue: DataTypes.NOW,
+      field: "updatedAt",
     },
   },
   {
