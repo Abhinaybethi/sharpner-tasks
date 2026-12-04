@@ -675,6 +675,20 @@ function renderPremiumState(data) {
   if (premiumBanner) {
     premiumBanner.hidden = false;
     premiumBanner.classList.toggle("is-premium", isPremium);
+
+    const bannerTitle = premiumBanner.querySelector("#premium-banner-title");
+    const bannerCopy = premiumBanner.querySelector(".premium-banner__copy");
+
+    if (bannerTitle) {
+      bannerTitle.textContent = isPremium
+        ? "You're on the leaderboard."
+        : "See where you stand.";
+    }
+    if (bannerCopy) {
+      bannerCopy.textContent = isPremium
+        ? "Your premium membership is active. Open the leaderboard to see how your total spending compares."
+        : "Unlock the live leaderboard and compare your total spending with everyone else. One membership, every month.";
+    }
   }
 
   if (premiumButton) {
