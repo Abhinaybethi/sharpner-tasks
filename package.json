@@ -6,7 +6,9 @@
   "private": true,
   "scripts": {
     "start": "node app.js",
-    "test": "node --test"
+    "test": "node --test",
+    "ai:setup": "node scripts/warm-ai.js",
+    "test:ai": "node --test tests/ai-embedded-focused.test.js"
   },
   "keywords": [
     "expense-tracker",
@@ -19,6 +21,7 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "axios": "1.21.1",
     "bcryptjs": "^3.0.3",
     "cashfree-pg": "6.0.6",

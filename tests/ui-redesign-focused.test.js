@@ -1,8 +1,8 @@
 "use strict";
 
 // Exactly five focused UI redesign tests. They drive a real headless Chrome
-// against the isolated test database. Test 4 exercises the real local Ollama
-// model (qwen3.5:4b); test 5 stubs the provider to verify graceful failure.
+// against the isolated test database. Test 4 exercises the real embedded MiniLM
+// model (Xenova/all-MiniLM-L6-v2); test 5 stubs the provider to verify graceful failure.
 require("dotenv").config();
 process.env.NODE_ENV = "test";
 process.env.TEST_DB_NAME = process.env.TEST_DB_NAME || "expense_tracker_test";
@@ -32,10 +32,11 @@ process.env.PREMIUM_PRICE = "499.00";
 process.env.PREMIUM_CURRENCY = "INR";
 
 process.env.AI_ENABLED = "true";
-process.env.AI_PROVIDER = "ollama";
-process.env.OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434";
-process.env.OLLAMA_MODEL = process.env.OLLAMA_MODEL || "qwen3.5:4b";
-process.env.AI_TIMEOUT_MS = process.env.AI_TIMEOUT_MS || "60000";
+process.env.AI_PROVIDER = "minilm";
+process.env.AI_MODEL = process.env.AI_MODEL || "Xenova/all-MiniLM-L6-v2";
+process.env.AI_MODEL_DTYPE = "q8";
+process.env.AI_MODEL_CACHE_DIR = process.env.AI_MODEL_CACHE_DIR || ".cache/transformers";
+process.env.AI_ALLOW_MODEL_DOWNLOAD = "true";
 
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
@@ -48,7 +49,7 @@ const mysql = require("mysql2/promise");
 const app = require("../app");
 const { sequelize, initializeDatabase } = require("../config/database");
 const User = require("../models/user");
-const ollamaProvider = require("../services/ai/ollamaProvider");
+const minilmProvider = require("../services/ai/minilmProvider");
 const aiService = require("../services/ai/aiService");
 
 const TEST_DB_NAME = process.env.DB_NAME;
@@ -716,7 +717,7 @@ test("Test 3: premium banner and optimized leaderboard render with ranks and pro
   t.diagnostic(`premium leaderboard screenshot: ${screenshot}`);
 });
 
-test("Test 4: real Ollama categorization and smart expense entry work in the redesigned UI", { timeout: 240000 }, async (t) => {
+test("Test 4: real embedded MiniLM categorization and smart expense entry work in the redesigned UI", { timeout: 240000 }, async (t) => {
   const { client } = chrome;
   const user = await createLoggedInUser("ai-ui");
   await loginInBrowser(user.email, user.password);
@@ -834,8 +835,8 @@ test("Test 5: AI insights, provider failure handling and responsive layout work"
     category: "Travel",
   });
 
-  const originalGenerateJson = ollamaProvider.generateJson;
-  ollamaProvider.generateJson = async () => {
+  const originalPredict = minilmProvider.predict;
+  minilmProvider.predict = async () => {
     throw new Error("simulated provider outage");
   };
   aiService.clearAiCaches();
@@ -852,7 +853,7 @@ test("Test 5: AI insights, provider failure handling and responsive layout work"
         const cards = [...document.querySelectorAll('#insights-metrics .insight-metric')];
         if (
           cards.length >= 2 &&
-          summary && summary.dataset.source === 'fallback' &&
+          summary && summary.dataset.source === 'deterministic' &&
           source && !source.hidden
         ) {
           return {
@@ -871,12 +872,12 @@ test("Test 5: AI insights, provider failure handling and responsive layout work"
       return null;
     })()`);
 
-    assert.ok(insights, "AI insights did not render fallback output.");
+    assert.ok(insights, "AI insights did not render deterministic output.");
     const byLabel = new Map(insights.cards.map((card) => [card.label, card.value]));
     assert.equal(byLabel.get("Total"), "₹350.00");
     assert.equal(byLabel.get("Transactions"), "2");
-    assert.equal(insights.summarySource, "fallback");
-    assert.equal(insights.source, "Fallback explanation");
+    assert.equal(insights.summarySource, "deterministic");
+    assert.equal(insights.source, "On-device analysis");
     assert.equal(insights.button, "Generate Insights");
     t.diagnostic(`insights fallback: ${JSON.stringify(insights)}`);
 
@@ -944,7 +945,7 @@ test("Test 5: AI insights, provider failure handling and responsive layout work"
     const screenshot = await captureScreenshot(client, `05-mobile-insights-${runId}.png`);
     t.diagnostic(`mobile screenshot: ${screenshot}`);
   } finally {
-    ollamaProvider.generateJson = originalGenerateJson;
+    minilmProvider.predict = originalPredict;
     aiService.clearAiCaches();
     await chrome.client.send("Emulation.clearDeviceMetricsOverride");
     await chrome.client.send("Emulation.setDeviceMetricsOverride", desktopMetrics);

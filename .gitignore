@@ -21,6 +21,9 @@ data/
 *.sqlite
 *.sqlite-journal
 
+# Local embedded AI model cache (download once with `npm run ai:setup`)
+.cache/
+
 # Test and OS artifacts
 coverage/
 .DS_Store

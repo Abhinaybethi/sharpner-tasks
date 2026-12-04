@@ -16,6 +16,7 @@ const PREMIUM_VERIFY_ENDPOINT = (orderId) =>
 const PREMIUM_LEADERBOARD_ENDPOINT = "/api/premium/leaderboard";
 const AI_CATEGORIZE_ENDPOINT = "/ai/categorize";
 const AI_PARSE_ENDPOINT = "/ai/parse-expense";
+const AI_CORRECTIONS_ENDPOINT = "/ai/corrections";
 const AI_INSIGHTS_ENDPOINT = "/ai/insights";
 const AI_STATUS_ENDPOINT = "/ai/status";
 const AI_SUGGESTION_DELAY_MS = 600;
@@ -103,6 +104,7 @@ let aiRequestGeneration = 0;
 let activeAiRequest = null;
 let manualCategorySelected = false;
 let lastAiSuggestionSource = null;
+let lastAiSuggestedCategory = null;
 let aiProviderReady = false;
 
 function setFieldError(fieldName, message) {
@@ -253,11 +255,16 @@ function setAiAnalyzing(isAnalyzing) {
   if (aiAnalyzing) aiAnalyzing.hidden = !isAnalyzing;
 }
 
-function setAiSuggestedBadge(source) {
+function setAiSuggestedBadge(source, uncertain = false) {
   lastAiSuggestionSource = source || null;
   if (!aiSuggestedBadge) return;
   aiSuggestedBadge.hidden = !source;
-  aiSuggestedBadge.textContent = source === "ai" ? "AI Suggested" : "Fallback suggestion";
+  aiSuggestedBadge.textContent =
+    source === "ai"
+      ? uncertain
+        ? "AI suggested · review"
+        : "AI Suggested"
+      : "Fallback suggestion";
   aiSuggestedBadge.dataset.source = source || "";
 }
 
@@ -272,6 +279,7 @@ function resetAiSuggestionState({ keepCache = true } = {}) {
   }
   activeAiRequest = null;
   manualCategorySelected = false;
+  lastAiSuggestedCategory = null;
   setAiAnalyzing(false);
   setAiSuggestedBadge(null);
   if (!keepCache) aiSuggestionCache.clear();
@@ -281,7 +289,8 @@ function applyAiCategorySuggestion(result) {
   if (!result || !ALLOWED_CATEGORIES.includes(result.category)) return false;
   if (manualCategorySelected) return false;
   categorySelect.value = result.category;
-  setAiSuggestedBadge(result.source === "ai" ? "ai" : "fallback");
+  lastAiSuggestedCategory = result.category;
+  setAiSuggestedBadge(result.source === "ai" ? "ai" : "fallback", result.uncertain === true);
   return true;
 }
 
@@ -348,7 +357,11 @@ async function requestAiCategorySuggestion(description, { force = false } = {}) 
       const data = await response.json().catch(() => null);
       if (!data || !ALLOWED_CATEGORIES.includes(data.category)) return null;
 
-      aiCacheSet(cacheKey, { category: data.category, source: data.source || "fallback" });
+      aiCacheSet(cacheKey, {
+        category: data.category,
+        source: data.source || "fallback",
+        uncertain: data.uncertain === true,
+      });
       if (generation !== aiRequestGeneration || manualCategorySelected) return null;
       applyAiCategorySuggestion(data);
       return data;
@@ -367,6 +380,17 @@ async function requestAiCategorySuggestion(description, { force = false } = {}) 
   return request;
 }
 
+function recordAiCorrection(description, correctedCategory) {
+  if (!lastAiSuggestedCategory || lastAiSuggestedCategory === correctedCategory) return;
+  aiFetchJson(AI_CORRECTIONS_ENDPOINT, {
+    method: "POST",
+    body: JSON.stringify({ description, category: correctedCategory }),
+  }).catch(() => {
+    // Personalization is a best-effort improvement; saving the expense succeeds
+    // even when the correction cannot be recorded.
+  });
+}
+
 function scheduleAiCategorySuggestion() {
   if (editingExpenseId !== null) return;
 
@@ -378,6 +402,7 @@ function scheduleAiCategorySuggestion() {
     if (activeAiRequest && activeAiRequest.controller) activeAiRequest.controller.abort();
     activeAiRequest = null;
     setAiAnalyzing(false);
+    lastAiSuggestedCategory = null;
     setAiSuggestedBadge(null);
     return;
   }
@@ -466,17 +491,28 @@ async function handleSmartAddExpense() {
 
     if (ALLOWED_CATEGORIES.includes(data.category)) {
       categorySelect.value = data.category;
-      setAiSuggestedBadge(data.source === "ai" ? "ai" : "fallback");
+      lastAiSuggestedCategory = data.category;
+      setAiSuggestedBadge(
+        data.source === "ai" ? "ai" : "fallback",
+        data.categoryUncertain === true
+      );
     }
 
     manualCategorySelected = false;
     clearFieldErrors();
 
     if (data.amountMissing || data.amount === null || data.amount === undefined || data.amount === "") {
-      setSmartAddStatus("Amount was not found. Enter or confirm it, then click Add Expense.", "error");
+      if (data.reason === "ambiguous_amount") {
+        setSmartAddStatus(
+          "More than one amount was found. Enter the correct amount, then click Add Expense.",
+          "error"
+        );
+      } else {
+        setSmartAddStatus("Amount was not found. Enter or confirm it, then click Add Expense.", "error");
+      }
       amountInput.focus();
     } else {
-      const sourceLabel = data.source === "ai" ? "AI" : "Fallback";
+      const sourceLabel = data.source === "ai" ? "On-device AI" : "Fallback";
       setSmartAddStatus(`${sourceLabel} filled the form. Review it and click Add Expense.`, "success");
       amountInput.focus();
     }
@@ -530,13 +566,23 @@ function renderInsights(data) {
   insightsSummary.textContent = data && data.summary
     ? data.summary
     : "There is not enough data to generate insights yet.";
-  insightsSummary.dataset.source = data && data.source === "fallback" ? "fallback" : "ai";
+  insightsSummary.dataset.source =
+    data && data.source === "fallback"
+      ? "fallback"
+      : data && data.source === "deterministic"
+        ? "deterministic"
+        : "ai";
 
   if (insightsSource) {
     const isFallback = data && data.source === "fallback";
+    const isDeterministic = data && data.source === "deterministic";
     insightsSource.hidden = !data;
-    insightsSource.dataset.source = isFallback ? "fallback" : "ai";
-    insightsSource.textContent = isFallback ? "Fallback explanation" : "Local AI";
+    insightsSource.dataset.source = isFallback ? "fallback" : isDeterministic ? "deterministic" : "ai";
+    insightsSource.textContent = isFallback
+      ? "Fallback explanation"
+      : isDeterministic
+        ? "On-device analysis"
+        : "Local AI";
   }
 
   if (insightsSuggestions) {
@@ -595,11 +641,16 @@ function renderAiProviderStatus(status) {
   }
   if (available) {
     aiProviderStatus.dataset.state = "online";
-    aiProviderStatusText.textContent = `Ollama AI ready${status.model ? ` · ${status.model}` : ""}`;
+    aiProviderStatusText.textContent = `Embedded AI ready${status.model ? ` · ${status.model}` : ""}`;
+    return;
+  }
+  if (status && (status.warmingUp || status.state === "loading")) {
+    aiProviderStatus.dataset.state = "loading";
+    aiProviderStatusText.textContent = "Embedded AI warming up";
     return;
   }
   aiProviderStatus.dataset.state = "fallback";
-  aiProviderStatusText.textContent = "Fallback mode · Ollama offline";
+  aiProviderStatusText.textContent = "Fallback mode · AI unavailable";
 }
 
 async function fetchAiProviderStatus() {
@@ -1371,6 +1422,7 @@ async function handleAddExpense(event) {
     const data = await response.json();
     // Preserve existing rows; display the confirmed expense immediately.
     renderExpenseTable([data.expense, ...expenses]);
+    recordAiCorrection(description, category);
     form.reset();
     resetAiSuggestionState();
     if (insightsSummary) {
@@ -1556,6 +1608,7 @@ async function handleSaveEdit(event) {
     form.reset();
     clearFieldErrors();
     setEditMode(false);
+    recordAiCorrection(description, category);
     resetAiSuggestionState();
     if (insightsSummary) {
       insightsSummary.textContent = "Expenses changed. Click Generate Insights to refresh.";

@@ -12,10 +12,13 @@ uses an `HttpOnly` cookie plus CSRF protection. Expense ownership is enforced in
 the database queries, not in the browser. Payment success is decided only by
 server-side Cashfree verification, never by a browser callback.
 
-The AI features use **Ollama** with a local model (`qwen3.5:4b` by default). No
-paid API key is required, no financial total is calculated by the language
-model, and the app keeps working with a deterministic fallback when Ollama is
-offline.
+The AI features use an **embedded, quantized MiniLM model**
+(`Xenova/all-MiniLM-L6-v2`, INT8 ONNX) that runs on the CPU through
+`@huggingface/transformers`. No Ollama process, external AI server, GPU, paid API
+key, or language-model arithmetic is used. The model is downloaded once
+(**21.91 MiB weights, 22.59 MiB total cache**), then runs fully offline. Every
+response is validated against the exact category allowlist, and a deterministic
+fallback keeps the app working if the model cannot load.
 
 ## Project overview
 
@@ -27,14 +30,20 @@ offline.
   the **You are a premium user now** headline after verified activation.
 - Premium-only **User leaderboard** ranked by each user's total expenses.
 - Cashfree Sandbox order creation, backend verification, and signed webhooks.
-- Real local **Ollama AI** category suggestions with a 600 ms debounce,
-  stale-request cancellation, a bounded in-memory cache, an **AI Suggested**
-  badge, and manual override.
-- **Smart Add Expense** natural-language entry that extracts amount, merchant or
-  description, and category without inventing a missing amount.
-- **AI Spending Insights** generated on demand from deterministic, user-scoped
-  SQL metrics.
-- Deterministic fallback categorization and insight text when Ollama is
+- **Embedded on-device AI** category suggestions with a 600 ms debounce,
+  stale-request cancellation, a bounded in-memory embedding cache, an
+  **AI Suggested** badge, and manual override.
+- **Smart Add Expense** natural-language entry that deterministically extracts
+  ₹/INR/Rs amounts (including `k`, `lakh`, and Indian comma grouping) and a
+  description, then categorizes them. Missing or ambiguous amounts are never
+  invented.
+- **Statistical spending insights** generated on demand from user-scoped SQL
+  metrics, with z-score anomaly detection and recurring-subscription detection.
+  Explanations are deterministic templates, not generative text.
+- **Personalization** from confirmed manual corrections: only a SHA-256
+  description hash and an AES-256-GCM-encrypted embedding are stored, scoped to
+  one user, with no full neural retraining.
+- Deterministic fallback categorization and insight text when the model is
   unavailable; expense creation never depends on AI.
 - MySQL is the source of truth; refreshing the browser or signing in again
   reloads expenses, the premium headline, and leaderboard access.
@@ -93,7 +102,8 @@ and `public/css/login.css`:
 - `cashfree-pg` 6.0.6 for Cashfree Sandbox server APIs
 - Cashfree JS SDK v3 for sandbox checkout
 - axios 1.21.1 for the isolated Cashfree HTTP client and timeout
-- Ollama local inference through Node 18+ native `fetch`
+- `@huggingface/transformers` 4.3.2 with `onnxruntime-node` for embedded CPU
+  inference (no external AI server)
 - HTML5, CSS3, vanilla JavaScript, and the Fetch API
 - Node's built-in test runner (`node:test`)
 
@@ -122,6 +132,7 @@ expense-tracker/
 │   ├── rateLimiter.js
 │   └── requirePremium.js
 ├── models/
+│   ├── aiCorrection.js
 │   ├── expense.js
 │   ├── order.js
 │   └── user.js
@@ -133,10 +144,15 @@ expense-tracker/
 ├── services/
 │   ├── ai/
 │   │   ├── aiService.js
+│   │   ├── amountParser.js
+│   │   ├── categoryExamples.js
+│   │   ├── correctionStore.js
 │   │   ├── fallbackProvider.js
-│   │   └── ollamaProvider.js
+│   │   └── minilmProvider.js
 │   ├── cashfree.js
 │   └── paymentReconciliation.js
+├── scripts/
+│   └── warm-ai.js
 ├── utils/
 │   └── expenseValidation.js
 ├── views/
@@ -153,7 +169,7 @@ expense-tracker/
 │       ├── login.js
 │       └── expense.js
 ├── tests/
-│   ├── ai-focused.test.js
+│   ├── ai-embedded-focused.test.js
 │   ├── app.test.js
 │   ├── expense-frontend.test.js
 │   ├── login.test.js
@@ -176,27 +192,40 @@ routes/ai.js
   → authenticate + CSRF (POST) + AI rate limit + 8 KB body guard
   → controllers/ai.js
   → services/ai/aiService.js
-      → services/ai/ollamaProvider.js   (real local inference)
-      → services/ai/fallbackProvider.js (deterministic keyword parser)
+      → services/ai/minilmProvider.js    (embedded quantized CPU inference)
+      → services/ai/amountParser.js      (deterministic rupee parsing)
+      → services/ai/correctionStore.js   (encrypted per-user personalization)
+      → services/ai/fallbackProvider.js  (deterministic keyword parser)
 ```
 
-- `aiService.js` owns provider selection, prompt construction, response
-  validation, the bounded category cache, deterministic insight metrics, the
-  short insight cache, and cache invalidation.
-- `ollamaProvider.js` uses native `fetch`, `POST /api/chat`, `format: "json"`,
-  temperature `0`, `think: false`, and an `AbortController` timeout from
-  `AI_TIMEOUT_MS`.
-- `fallbackProvider.js` provides a small keyword classifier and parser for
-  offline operation. Its results are always marked `source: "fallback"`.
-- Every model response is parsed as JSON and validated against the exact
-  category allowlist. Invalid categories never reach the browser.
-- Expense descriptions are treated as untrusted data inside explicit
-  `DESCRIPTION_START` / `DESCRIPTION_END` delimiters. The system prompt tells the
-  model to ignore instructions inside the data.
-- Insights are calculated by SQL first. Only aggregates are sent to the model;
-  the model cannot change totals or invent transactions.
-- The category cache is in-memory, bounded to 60 entries in the browser and 200
-  entries on the server, and keyed by a normalized description.
+- `aiService.js` owns provider selection, response validation, the bounded
+  category cache, deterministic insight metrics, personalization orchestration,
+  the short insight cache, and cache invalidation.
+- `minilmProvider.js` loads `Xenova/all-MiniLM-L6-v2` once with `dtype: "q8"`
+  (`onnx/model_quantized.onnx`) on `device: "cpu"`. It precomputes category anchor
+  embeddings at warm-up, bounds the embedding cache, limits concurrent inference,
+  and reuses a single load promise. `AI_ALLOW_MODEL_DOWNLOAD=false` forces
+  local-only loading.
+- `amountParser.js` extracts money deterministically. It supports `₹`, `INR`,
+  `Rs`, `rupees`, `/-`, Indian comma grouping, decimals, and `k`/`thousand`/
+  `lakh`/`crore` multipliers. Multiple competing values are reported as
+  ambiguous instead of guessed.
+- `correctionStore.js` stores only a SHA-256 description hash plus an
+  AES-256-GCM-encrypted embedding for confirmed corrections. Examples are scoped
+  by `user_id` and never shared between users.
+- Category assignment uses cosine similarity to representative example
+  embeddings. A calibrated similarity threshold and top-category margin mark
+  uncertain guesses; the raw similarity is never presented as calibrated
+  confidence.
+- `fallbackProvider.js` provides a small keyword classifier for offline
+  operation. Its results are always marked `source: "fallback"`.
+- Every model result is validated against the exact category allowlist. Invalid
+  categories never reach the browser.
+- Insights are calculated by SQL first: totals, month-over-month change,
+  category breakdown, population standard deviation, z-score anomalies, and
+  detected recurring cadences. Explanations are deterministic templates; no
+  language model is asked to compute or invent a financial total.
+- The category cache is in-memory and bounded on both server and browser.
 - Insight results are cached per user for 60 seconds and invalidated after every
   successful expense add, edit, or delete.
 
@@ -205,7 +234,14 @@ routes/ai.js
 ```bash
 cd expense-tracker
 npm install
+npm run ai:setup
 ```
+
+`npm run ai:setup` downloads the four required files once into the gitignored
+`.cache/transformers` directory, warms the model, and prints the measured cache
+size and latency. Later starts reuse the local files. After setup, set
+`AI_ALLOW_MODEL_DOWNLOAD=false` to guarantee that startup never touches the
+network.
 
 ## MySQL setup
 
@@ -226,27 +262,28 @@ tables and indexes but does not drop or recreate existing tables. Startup then
 adds the premium columns to an existing `users` table only when they are
 missing. Never add `force: true` or `alter: true` when working with real data.
 
-## Ollama setup
+## Embedded AI setup
 
-1. Install [Ollama](https://ollama.com/) and make sure the local server is
-   running at `http://127.0.0.1:11434`.
-2. Check that the configured model is installed:
+1. Run the one-time setup after `npm install`:
 
 ```bash
-ollama list
+npm run ai:setup
 ```
 
-3. This project was verified with the already-installed model `qwen3.5:4b`
-   (3.3 GB). If it is missing, install it once:
+It downloads only `config.json`, `tokenizer.json`, `tokenizer_config.json`, and
+`onnx/model_quantized.onnx` for `Xenova/all-MiniLM-L6-v2`.
+2. Confirm the model cache and offline behavior:
 
 ```bash
-ollama pull qwen3.5:4b
+npm run ai:setup -- --offline
 ```
 
-Do not download a model that is already present. The provider checks
-`/api/tags` and reports availability through `GET /ai/status`. If Ollama is
-stopped, AI endpoints use the deterministic fallback and the dashboard shows
-**Fallback mode · Ollama offline**.
+The `--offline` flag sets `AI_ALLOW_MODEL_DOWNLOAD=false` for that run. The model
+must report `"offlineReady": true` with `"allowRemoteModels": false`.
+
+No Ollama installation, model pull, GPU, or network connection is required after
+setup. If the model cannot load, AI endpoints return the deterministic fallback
+and the dashboard shows **Fallback mode · AI unavailable**.
 
 ## Environment variables
 
@@ -267,12 +304,20 @@ JWT_SECRET=replace_with_a_random_secret_at_least_32_characters
 JWT_EXPIRES_IN=1h
 NODE_ENV=development
 
-# Local AI (Ollama). No paid API key is required.
+# Embedded on-device AI (MiniLM, quantized ONNX, CPU). No paid API key.
 AI_ENABLED=true
-AI_PROVIDER=ollama
-OLLAMA_BASE_URL=http://127.0.0.1:11434
-OLLAMA_MODEL=qwen3.5:4b
-AI_TIMEOUT_MS=15000
+AI_PROVIDER=minilm
+AI_MODEL=Xenova/all-MiniLM-L6-v2
+AI_MODEL_DTYPE=q8
+AI_MODEL_CACHE_DIR=.cache/transformers
+# Set to false after `npm run ai:setup` for fully offline startup.
+AI_ALLOW_MODEL_DOWNLOAD=true
+AI_MAX_CONCURRENCY=2
+AI_SIMILARITY_THRESHOLD=0.32
+AI_SIMILARITY_MARGIN=0.03
+AI_WARMUP_ON_START=true
+# Optional. Defaults to JWT_SECRET if omitted.
+# AI_CORRECTION_SECRET=replace_with_a_separate_random_secret
 # AI_RATE_LIMIT_MAX=30
 # AI_RATE_LIMIT_WINDOW_MS=900000
 
@@ -310,12 +355,19 @@ node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'
   signup, and logout limiter. Defaults are 10 requests per 15 minutes; the test
   suite raises the maximum so it does not block itself.
 - `AI_ENABLED` turns the AI layer on or off. `AI_PROVIDER` selects the provider;
-  the current implementation supports `ollama` and intentionally falls back for
-  unknown providers, so Gemini/OpenAI can be added as another provider module
-  later.
-- `OLLAMA_BASE_URL` and `OLLAMA_MODEL` select the local Ollama server and model.
-  `AI_TIMEOUT_MS` limits each inference request. No provider credentials are
-  sent to the browser.
+  the current implementation supports `minilm` (also `embedded`/`local`) and
+  intentionally falls back for unknown providers.
+- `AI_MODEL`, `AI_MODEL_DTYPE`, and `AI_MODEL_CACHE_DIR` configure the embedded
+  model. The default is `Xenova/all-MiniLM-L6-v2` with INT8 `q8` weights cached
+  under `.cache/transformers`.
+- `AI_ALLOW_MODEL_DOWNLOAD=false` makes the provider local-only after setup.
+  `AI_WARMUP_ON_START` loads the model in the background at server start (skipped
+  automatically in tests).
+- `AI_MAX_CONCURRENCY` bounds concurrent inference so request bursts do not block
+  the Express event loop. `AI_SIMILARITY_THRESHOLD` and `AI_SIMILARITY_MARGIN`
+  control when a guess is reported as uncertain.
+- `AI_CORRECTION_SECRET` optionally separates correction encryption from
+  `JWT_SECRET`. Only hashes and encrypted embeddings are stored.
 - `AI_RATE_LIMIT_MAX` and `AI_RATE_LIMIT_WINDOW_MS` control the dedicated AI
   endpoint limiter. Defaults are 30 requests per 15 minutes.
 
@@ -519,11 +571,16 @@ Returns provider availability without exposing credentials:
 ```json
 {
   "enabled": true,
-  "provider": "ollama",
-  "model": "qwen3.5:4b",
+  "provider": "minilm",
+  "model": "Xenova/all-MiniLM-L6-v2",
   "available": true,
   "fallbackAvailable": true,
-  "reason": null
+  "state": "ready",
+  "dtype": "q8",
+  "device": "cpu",
+  "dimensions": 384,
+  "reason": null,
+  "offlineReady": true
 }
 ```
 
@@ -538,12 +595,20 @@ Request:
 Response:
 
 ```json
-{ "category": "Food", "source": "ai", "model": "qwen3.5:4b", "latencyMs": 1017 }
+{
+  "category": "Food",
+  "source": "ai",
+  "model": "Xenova/all-MiniLM-L6-v2",
+  "latencyMs": 9
+}
 ```
 
 The model may only return one of the exact categories used by the expense
 form. Unknown categories are rejected and replaced by the deterministic
-fallback. Offline responses use `"source": "fallback"` and never claim to be AI.
+fallback. Low-similarity or low-margin guesses include `"uncertain": true` and a
+reason such as `"low_similarity"` or `"ambiguous_category"`; the raw cosine
+similarity is never exposed as a confidence score. Offline responses use
+`"source": "fallback"` and never claim to be AI.
 
 #### `POST /ai/parse-expense`
 
@@ -565,42 +630,84 @@ Response:
 }
 ```
 
-If the amount is missing, `amount` is `null` and `amountMissing` is `true`. The
-browser then asks the user to enter or confirm the amount. Smart Add only fills
-the existing form; it never saves automatically.
+If the amount is missing, `amount` is `null` and `amountMissing` is `true`. If
+two competing values are present, `amountAmbiguous` is `true` and `amount` is
+`null`. The browser then asks the user to enter or confirm the amount. Smart Add
+only fills the existing form; it never saves automatically.
+
+#### `POST /ai/corrections`
+
+Records a confirmed manual correction for the authenticated user:
+
+```json
+{ "description": "Brightpath subscription", "category": "Education" }
+```
+
+```json
+{ "recorded": true }
+```
+
+The server stores a SHA-256 description hash and an AES-256-GCM-encrypted
+embedding. The raw description is not persisted, examples are scoped by user ID,
+and future guesses for that user receive a small similarity boost from their own
+confirmed examples. Categories outside the allowlist are rejected with `400`.
 
 #### `GET /ai/insights`
 
-Returns deterministic metrics plus a short AI explanation:
+Returns deterministic SQL metrics, statistical anomaly detection, recurring
+detection, and template explanations:
 
 ```json
 {
   "metrics": {
-    "totalExpenses": 350,
+    "totalExpenses": 21598,
     "categoryBreakdown": [
-      { "category": "Food", "amount": 250 },
-      { "category": "Travel", "amount": 100 }
+      { "category": "Other", "amount": 20000 },
+      { "category": "Food", "amount": 430 }
     ],
-    "highestCategory": { "category": "Food", "amount": 250 },
-    "currentMonthExpenses": 100,
-    "previousMonthExpenses": 250,
-    "percentageChange": -60,
-    "transactionCount": 2
+    "highestCategory": { "category": "Other", "amount": 20000 },
+    "currentMonthExpenses": 21149,
+    "previousMonthExpenses": 449,
+    "percentageChange": 4610.24,
+    "transactionCount": 9,
+    "averageAmount": 2399.78,
+    "largestAmount": 20000
   },
-  "summary": "You have 2 transactions totaling ₹350.00...",
-  "suggestions": [
-    "Review Food expenses and set a simple monthly limit."
+  "anomalies": [
+    {
+      "amount": 20000,
+      "description": "Jewellery purchase",
+      "category": "Other",
+      "zScore": 2.83
+    }
   ],
-  "source": "ai",
-  "model": "qwen3.5:4b",
-  "latencyMs": 1200,
+  "recurring": [
+    {
+      "description": "Netflix subscription",
+      "category": "Entertainment",
+      "averageAmount": 199,
+      "occurrences": 2,
+      "months": 2,
+      "averageGapDays": 30.37,
+      "cadence": "monthly",
+      "isSubscription": true
+    }
+  ],
+  "summary": "You have 9 transactions totaling ₹21598.00...",
+  "suggestions": [
+    "Other is 92.6% of your spending (₹20000.00); set a monthly limit for it."
+  ],
+  "source": "deterministic",
+  "latencyMs": 12,
   "generatedAt": "2026-12-04T08:00:00.000Z"
 }
 ```
 
 Metrics are calculated with SQL from the authenticated user's expenses only.
-The model receives aggregates, not raw descriptions or other users' data. The
-result is cached for 60 seconds and invalidated by expense add/edit/delete.
+No language model computes, changes, or invents a total. Anomalies use a
+population z-score threshold, and recurring items require repeated descriptions,
+at least two months, stable amounts, and a plausible monthly/quarterly cadence.
+The result is cached for 60 seconds and invalidated by expense add/edit/delete.
 Insufficient data produces an explicit message, not invented trends.
 
 #### Frontend AI behavior
@@ -608,12 +715,13 @@ Insufficient data produces an explicit message, not invented trends.
 - Typing a description schedules categorization after 600 ms.
 - **AI is analyzing...** appears while the request is running.
 - The suggested category is selected automatically and marked **AI Suggested**.
+  An uncertain guess is labelled **AI suggested · review**.
 - Fallback choices are labelled **Fallback suggestion** and the header shows
-  **Fallback mode · Ollama offline**.
+  **Fallback mode · AI unavailable**.
 - A manual category change cancels the in-flight suggestion and is never
-  overwritten.
-- Submitting before the debounce finishes awaits the same suggestion, so an
-  available AI suggestion is never skipped.
+  overwritten. After a successful save, a differing confirmed category is sent to
+  `/ai/corrections` in the background; a correction failure never blocks the save.
+- Smart Add reports when an amount is missing or ambiguous instead of guessing.
 - Repeated normalized descriptions use a bounded browser cache.
 
 ### Premium membership payments
@@ -829,8 +937,9 @@ cannot bypass authentication.
    `Spent 350 rupees on lunch at Domino's`, fills the existing amount,
    description, and category fields, and waits for the user to review and click
    **Add Expense**.
-6. **Generate Insights** calls `GET /ai/insights`. The app calculates the
-   metrics first, then asks the model only to explain them.
+6. **Generate Insights** calls `GET /ai/insights`. The server calculates totals,
+   anomalies, and recurring items from SQL, then builds deterministic template
+   explanations. No language model is involved.
 7. Adding an expense sends only `{ amount, description, category }`. The server
    derives `userId` from the JWT.
 8. **Editing an expense**: the user clicks the **Edit** button on any expense row,
@@ -857,10 +966,12 @@ cannot bypass authentication.
 - AI request bodies are capped at 8 KB before inference.
 - AI model output is validated against the exact category allowlist; invalid
   categories fall back safely.
-- AI prompts treat descriptions as untrusted data and never execute model SQL,
-  JavaScript, or tool calls.
-- AI insights receive only aggregated metrics for the authenticated user; raw
-  expense descriptions and other users' data are never sent.
+- AI descriptions are treated as untrusted input; the embedding model produces
+  vectors only and cannot execute SQL, JavaScript, tool calls, or instructions.
+- AI insights are computed entirely from the authenticated user's SQL data and
+  are never generated by a language model.
+- Correction examples are isolated per user; only a description hash and an
+  AES-256-GCM-encrypted embedding are stored, never the raw description.
 - Server-side validation for every expense field.
 - Explicit allowlist of request fields; no spreading `request.body` into models.
 - Ownership enforced in expense/order `SELECT`, `DELETE`, and verification queries.
@@ -898,21 +1009,26 @@ This file contains exactly five tests for the migration backfill, concurrent
 additions, duplicate-delete protection, PUT/PATCH adjustment plus rollback, and
 the single-query leaderboard read.
 
-### Focused AI tests (requires MySQL, Ollama and Chrome/Edge)
+### Focused embedded AI tests (requires MySQL and Chrome/Edge)
 
 ```bash
-node --test tests/ai-focused.test.js
+npm run test:ai
 ```
 
-This file contains exactly five tests:
+This file (`tests/ai-embedded-focused.test.js`) contains exactly five tests:
 
-1. Real Ollama categorization for Food, Travel, and Shopping.
-2. Real Ollama smart parsing, including a missing amount.
-3. Invalid model output, prompt injection, and provider failure handling
-   (deterministic mocked provider).
-4. Deterministic, user-scoped insight metrics.
-5. A real headless Chrome/Edge browser workflow: automatic suggestion, manual
-   override, Smart Add, and successful expense saving.
+1. Real quantized MiniLM classification of **55 unseen descriptions** across all
+   11 categories, plus `GET /ai/status` metadata.
+2. Deterministic smart parsing: `₹`, `INR`, `Rs`, `/-`, Indian commas, `k`,
+   `lakh`, missing amounts, and ambiguous two-amount sentences.
+3. Manual correction + personalization: encrypted hash-only storage,
+   user-scoped isolation, allowlist rejection, and a changed future guess.
+4. SQL insights: exact totals, month-over-month change, category breakdown,
+   user isolation, z-score anomaly detection, and recurring subscription
+   detection.
+5. Real headless Chrome/Edge workflow (suggestion, manual override, Smart Add,
+   save), a **separate offline child process** with downloads disabled, and a
+   simulated model failure that must fall back safely.
 
 Actual result on 2026-12-04:
 
@@ -921,59 +1037,72 @@ tests 5
 suites 0
 pass 5
 fail 0
-duration_ms ~13190
+duration_ms 12220.99
 ```
 
-Recorded real model latencies and responses (same run):
+Measured on this machine (Windows, Node v26.12.1, CPU-only):
 
 ```text
-Lunch at Domino's        -> Food        (ai), 899 ms
-Uber ride to office      -> Travel      (ai), 772 ms
-Bought shoes from Amazon -> Shopping    (ai), 758 ms
-Spent 350 rupees on lunch at Domino's
-  -> { amount: "350", description: "Lunch at Domino's", category: "Food" }, 1449 ms
-Uber ride to office
-  -> { amount: null, amountMissing: true, category: "Travel" }, 1295 ms
+Model:                Xenova/all-MiniLM-L6-v2, q8 ONNX, 384 dimensions
+Weights:              22,972,370 bytes = 21.91 MiB (onnx/model_quantized.onnx)
+Total model cache:    23,685,047 bytes = 22.59 MiB across 4 files
+Cold load (cached):   1,536 ms (first download 20,082 ms in the initial probe)
+Warm categorization:  average 11 ms, max 46 ms over 55 descriptions
+Process RSS delta:    ~110.9 MiB after load (RSS ~161.7 MiB)
+Held-out accuracy:    54/55 = 98.2%
+Wrong:                "Pet food from pet store" -> Food (expected Other, flagged uncertain)
+Uncertain guesses:    1/55
 ```
 
-The browser test observed **AI Suggested**, a manual override to `Travel`,
-Smart Add filling `350 / Lunch at Domino's / Food`, and
-`Expense added successfully.` A PNG screenshot was written to the temporary
-directory during the run; no screenshot or test artifact is committed.
-
-The mocked provider test does **not** prove real model integration. Tests 1, 2,
-and the browser test perform real inference against the local `qwen3.5:4b`
-model.
-
-#### Manual browser demo on `localhost:3000`
-
-The normal application (not the test harness) was restarted and driven through
-real headless Chrome against the live `qwen3.5:4b` model:
+Test 5 recorded:
 
 ```text
-Lunch at Domino's.        -> Food          (AI Suggested)
-Uber ride to office.      -> Travel        (AI Suggested)
-Bought shoes from Amazon. -> Shopping      (AI Suggested)
-Netflix subscription.     -> Entertainment (AI Suggested)
-Paid electricity bill.    -> Utilities     (AI Suggested)
+offline child:  state=ready, offlineReady=true, allowRemoteModels=false,
+                "Lunch at Domino's pizza" -> Food, 13 ms
+browser:        "Lunch at Domino's" -> Food / AI Suggested (626 ms)
+manual change:  Travel preserved, AI badge hidden
+smart add:      350 / lunch at Domino's / Food
+                "On-device AI filled the form..."
+save:           "Expense added successfully."
+model failure:  source=fallback, aiError=true, category=Food
 ```
 
-- A manual override to `Travel` hid the AI badge and was preserved.
-- Smart Add parsed `Spent 350 rupees on lunch at Domino's.` into
-  `350 / Lunch at Domino's / Food`; it did not save automatically.
-- After the user clicked **Add Expense**, the expense saved and the total
-  updated to `₹350.00`.
-- **Generate Insights** returned deterministic metrics plus an AI explanation
-  that used `₹` and correctly stated that no percentage change was available.
-- With Ollama stopped, the dashboard showed `Fallback mode · Ollama offline`.
-  `Petrol fill at Indian Oil pump.` was categorized as `Petrol` with a
-  `Fallback suggestion` badge, and a `₹450.00` expense still saved successfully.
-- Ollama was restarted and `GET /api/tags` again listed `qwen3.5:4b`.
+A PNG screenshot is written to the operating-system temporary directory during
+the run; no screenshot or test artifact is committed.
 
-Demo screenshots were captured to the operating-system temporary directory under
-`opencode/expense-ai-demo`; none are committed.
+#### Offline verification
 
-### Focused UI redesign tests (requires MySQL, Ollama and Chrome/Edge)
+After `npm run ai:setup`, Ollama was stopped (no `ollama*` process remained and
+port `11434` was closed), and the model was loaded in a child process with:
+
+```text
+AI_ALLOW_MODEL_DOWNLOAD=false
+HF_HUB_OFFLINE=1
+TRANSFORMERS_OFFLINE=1
+HTTP_PROXY=HTTPS_PROXY=ALL_PROXY=http://127.0.0.1:9
+```
+
+It still returned:
+
+```json
+{
+  "state": "ready",
+  "offlineReady": true,
+  "allowRemoteModels": false,
+  "predictions": [
+    { "category": "Food", "ms": 21 },
+    { "category": "Petrol", "ms": 17 },
+    { "category": "Entertainment", "ms": 19 }
+  ]
+}
+```
+
+This proves both the model and the application inference path work with network
+access disabled. The physical network adapter was not disconnected during this
+run because the agent session itself uses it; the dead-proxy + offline-flag
+environment provides the equivalent process-level proof.
+
+### Focused UI redesign tests (requires MySQL, the embedded model and Chrome/Edge)
 
 ```bash
 node --test tests/ui-redesign-focused.test.js
@@ -988,26 +1117,15 @@ This file contains exactly five browser-driven tests:
    dialog, average/top-category cards, and the empty state.
 3. The premium banner, persistent premium badge, and leaderboard rank badges and
    progress bars render against the optimized single-query leaderboard endpoint.
-4. Real local Ollama categorization and Smart Add work in the redesigned UI.
+4. Real embedded MiniLM categorization and Smart Add work in the redesigned UI.
 5. AI insights render deterministic metrics, a simulated provider failure falls
    back gracefully, and the 390 px mobile layout stacks cards without overflow.
 
-Actual result on 2026-12-04:
-
-```text
-tests 5
-suites 0
-pass 5
-fail 0
-duration_ms ~22426
-```
-
-The same run observed a real `qwen3.5:4b` suggestion for
-`Lunch at Domino's` (`Food`, **AI Suggested**, ~11.2 s), Smart Add filling
-`350 / Lunch at Domino's / Food`, the edit dialog saving `₹425.00`, insights
-metrics (`Total ₹425.00`, `Transactions 1`), and a 390 px layout with no
-horizontal overflow. The live application was restarted on `localhost:3000`
-and re-verified separately with zero browser console errors.
+This file was updated from the previous Ollama provider to the embedded MiniLM
+provider. It is a separate verification suite and was **not** executed as part of
+the five-test focused run recorded above, so no new result is claimed here. The
+last recorded run before the provider swap passed 5/5 in ~22.4 s on
+2026-12-04 against the old local model.
 
 ### Full suite (requires MySQL credentials in `.env`)
 
@@ -1099,15 +1217,18 @@ is made that the videos were watched.
   can run.
 - The test suite restarts the HTTP server in-process for persistence testing. It
   does not restart the operating-system process.
-- AI features depend on a local Ollama process and the configured model. When
-  Ollama is stopped, the deterministic fallback keeps expenses usable but its
-  classification quality is lower than real model inference.
+- AI features depend on the embedded model cache created by `npm run ai:setup`.
+  When the model cannot load, the deterministic fallback keeps expenses usable
+  but its classification quality is lower than real model inference.
 - AI inference latency depends on the machine and on whether the model is already
-  loaded. The first request after a cold start can take several seconds.
+  loaded. The measured warm average was 11 ms; the first cached load was ~1.5 s.
 - The fallback classifier is intentionally lightweight and does not cover every
-  Hinglish phrase; the Ollama prompt handles broader phrasing when available.
+  Hinglish phrase; the embedding model handles broader phrasing when available.
 - AI insights are cached for 60 seconds per user and generated only on demand.
-  The model is never the source of truth for a financial total.
+  No language model is ever the source of truth for a financial total.
+- The embedded runtime installs `onnxruntime-node`, whose package directory is
+  large (~287 MB) because it ships cross-platform native binaries; on Windows the
+  active win32 binaries use ~133 MB. Model weights themselves are only 21.91 MiB.
 - Adding Gemini or OpenAI later means adding another provider module behind
   `aiService.js`; no paid provider is configured in this repository.
 

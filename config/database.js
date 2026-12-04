@@ -104,6 +104,7 @@ async function initializeDatabase() {
   require("../models/user");
   require("../models/expense");
   require("../models/order");
+  require("../models/aiCorrection");
 
   await sequelize.sync();
   await migrateExistingSchema();

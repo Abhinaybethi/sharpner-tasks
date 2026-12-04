@@ -17,6 +17,7 @@ const {
   setCsrfCookie,
 } = require("./middleware/csrf");
 const { initializeDatabase } = require("./config/database");
+const aiService = require("./services/ai/aiService");
 
 const app = express();
 const publicDirectory = path.join(__dirname, "public");
@@ -104,6 +105,24 @@ async function startServer(port = process.env.PORT || 3000) {
   // purchases; expenses continue to work.
   validatePaymentConfig();
   await initializeDatabase();
+
+  const warmupSetting = String(process.env.AI_WARMUP_ON_START || "true").trim().toLowerCase();
+  const aiEnabledSetting = String(process.env.AI_ENABLED || "true").trim().toLowerCase();
+  const aiEnabled =
+    aiEnabledSetting !== "false" && aiEnabledSetting !== "0" && aiEnabledSetting !== "no";
+  if (
+    aiEnabled &&
+    process.env.NODE_ENV !== "test" &&
+    warmupSetting !== "false" &&
+    warmupSetting !== "0" &&
+    warmupSetting !== "no"
+  ) {
+    // Warm the model in the background so HTTP startup is not delayed by the
+    // first-run download. Requests still await the same load promise.
+    aiService.warmup().catch((error) => {
+      console.error("AI warmup failed:", error.message);
+    });
+  }
 
   return app.listen(port, () => {
     console.log(`Expense Tracker is running at http://localhost:${port}/signup`);

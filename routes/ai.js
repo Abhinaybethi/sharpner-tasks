@@ -4,7 +4,7 @@ const express = require("express");
 const { authenticate } = require("../middleware/authenticate");
 const { csrfProtection } = require("../middleware/csrf");
 const { aiLimiter } = require("../middleware/rateLimiter");
-const { categorize, parseExpense, insights, status } = require("../controllers/ai");
+const { categorize, parseExpense, recordCorrection, insights, status } = require("../controllers/ai");
 
 const router = express.Router();
 const MAX_AI_BODY_BYTES = 8 * 1024;
@@ -26,5 +26,6 @@ router.get("/status", status);
 router.get("/insights", insights);
 router.post("/categorize", csrfProtection, categorize);
 router.post("/parse-expense", csrfProtection, parseExpense);
+router.post("/corrections", csrfProtection, recordCorrection);
 
 module.exports = router;
