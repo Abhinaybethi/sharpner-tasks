@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const AiCorrection = require("../../models/aiCorrection");
+const { sequelize } = require("../../config/database");
 
 const MAX_USER_EXAMPLES = 200;
 const MAX_VECTOR_LENGTH = 2048;
@@ -58,23 +59,32 @@ function decryptEmbedding(payload) {
 
 async function saveCorrection({ userId, description, category, embedding }) {
   const descriptionHash = hashDescription(description);
+  // Encryption is CPU-bound and happens before the short transaction.
   const encrypted = encryptEmbedding(embedding);
-  const existing = await AiCorrection.findOne({
-    where: { userId, descriptionHash },
-  });
 
-  if (existing) {
-    await existing.update({ category, embedding: encrypted });
-    return { created: false };
-  }
+  return sequelize.transaction(async (transaction) => {
+    const existing = await AiCorrection.findOne({
+      where: { userId, descriptionHash },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
 
-  await AiCorrection.create({
-    userId,
-    descriptionHash,
-    category,
-    embedding: encrypted,
+    if (existing) {
+      await existing.update({ category, embedding: encrypted }, { transaction });
+      return { created: false };
+    }
+
+    await AiCorrection.create(
+      {
+        userId,
+        descriptionHash,
+        category,
+        embedding: encrypted,
+      },
+      { transaction }
+    );
+    return { created: true };
   });
-  return { created: true };
 }
 
 async function loadCorrections(userId) {

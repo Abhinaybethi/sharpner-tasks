@@ -104,6 +104,142 @@ async function getLeaderboard(request, response) {
   }
 }
 
+// Serialises order creation per user inside this process. This keeps a
+// double-click from creating two provider orders without keeping a database
+// transaction (or its row locks) open during the external Cashfree call.
+const orderCreationLocks = new Map();
+
+async function withOrderCreationLock(userId, task) {
+  const key = String(userId);
+  const previous = orderCreationLocks.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const tail = (async () => {
+    await previous;
+    await gate;
+  })();
+  orderCreationLocks.set(key, tail);
+
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (orderCreationLocks.get(key) === tail) {
+      orderCreationLocks.delete(key);
+    }
+  }
+}
+
+/**
+ * Short transaction: validates the user, expires a stale checkout, and
+ * persists a local PENDING order before the provider is contacted.
+ */
+async function preparePremiumOrder(userId, config) {
+  return sequelize.transaction(async (transaction) => {
+    const user = await User.findByPk(userId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!user) {
+      const error = new Error("Authenticated user no longer exists.");
+      error.statusCode = 401;
+      throw error;
+    }
+
+    if (user.isPremium) {
+      const error = new Error("Premium membership is already active.");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const existingOrder = await Order.findOne({
+      where: { userId: user.id, status: "PENDING" },
+      order: [["createdAt", "DESC"]],
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (isActiveCheckout(existingOrder)) {
+      return { order: existingOrder, reused: true };
+    }
+
+    if (existingOrder) {
+      await existingOrder.update(
+        {
+          status: "FAILED",
+          failureReason: "Checkout session expired before payment.",
+        },
+        { transaction }
+      );
+    }
+
+    const localOrder = await Order.create(
+      {
+        merchantOrderId: makeMerchantOrderId(user.id),
+        userId: user.id,
+        amount: config.price,
+        currency: config.currency,
+        status: "PENDING",
+      },
+      { transaction }
+    );
+
+    return {
+      order: localOrder,
+      reused: false,
+      user: { id: user.id, name: user.name, email: user.email },
+    };
+  });
+}
+
+/** Short transaction: records the provider IDs after a successful call. */
+async function finalizePremiumOrder(orderId, providerOrder) {
+  return sequelize.transaction(async (transaction) => {
+    const order = await Order.findByPk(orderId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!order) {
+      return null;
+    }
+
+    await order.update(
+      {
+        cashfreeOrderId: providerOrder.cashfreeOrderId,
+        paymentSessionId: providerOrder.paymentSessionId,
+      },
+      { transaction }
+    );
+
+    return order;
+  });
+}
+
+/** Short transaction: persists a failed provider attempt. */
+async function failPremiumOrder(orderId, failureReason) {
+  return sequelize.transaction(async (transaction) => {
+    const order = await Order.findByPk(orderId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!order) {
+      return null;
+    }
+
+    if (order.status === "PENDING") {
+      await order.update({ status: "FAILED", failureReason }, { transaction });
+    }
+
+    return order;
+  });
+}
+
 async function createPremiumOrder(request, response) {
   let config;
 
@@ -125,82 +261,36 @@ async function createPremiumOrder(request, response) {
   let result;
 
   try {
-    result = await sequelize.transaction(async (transaction) => {
-      // Locking the user row makes duplicate purchase requests serialise, so a
-      // double-click does not create two provider orders or charge twice.
-      const user = await User.findByPk(request.user.id, {
-        transaction,
-        lock: transaction.LOCK.UPDATE,
-      });
+    result = await withOrderCreationLock(request.user.id, async () => {
+      const prepared = await preparePremiumOrder(request.user.id, config);
 
-      if (!user) {
-        const error = new Error("Authenticated user no longer exists.");
-        error.statusCode = 401;
-        throw error;
+      if (prepared.reused) {
+        return { order: prepared.order, reused: true };
       }
 
-      if (user.isPremium) {
-        const error = new Error("Premium membership is already active.");
-        error.statusCode = 409;
-        throw error;
-      }
-
-      const existingOrder = await Order.findOne({
-        where: { userId: user.id, status: "PENDING" },
-        order: [["createdAt", "DESC"]],
-        transaction,
-        lock: transaction.LOCK.UPDATE,
-      });
-
-      if (isActiveCheckout(existingOrder)) {
-        return { order: existingOrder, reused: true };
-      }
-
-      if (existingOrder) {
-        await existingOrder.update(
-          {
-            status: "FAILED",
-            failureReason: "Checkout session expired before payment.",
-          },
-          { transaction }
-        );
-      }
-
-      const localOrder = await Order.create(
-        {
-          merchantOrderId: makeMerchantOrderId(user.id),
-          userId: user.id,
-          amount: config.price,
-          currency: config.currency,
-          status: "PENDING",
-        },
-        { transaction }
-      );
-
+      // External provider work happens strictly outside the database
+      // transaction so a slow Cashfree response cannot hold row locks.
       let providerOrder;
 
       try {
         providerOrder = await cashfreeService.createOrder({
-          merchantOrderId: localOrder.merchantOrderId,
+          merchantOrderId: prepared.order.merchantOrderId,
           amount: config.price,
           currency: config.currency,
           customer: {
-            id: user.id,
-            name: user.name,
-            email: user.email,
+            id: prepared.user.id,
+            name: prepared.user.name,
+            email: prepared.user.email,
           },
         });
       } catch (error) {
-        await localOrder.update(
-          {
-            status: "FAILED",
-            failureReason: "Cashfree order creation failed.",
-          },
-          { transaction }
+        const failedOrder = await failPremiumOrder(
+          prepared.order.id,
+          "Cashfree order creation failed."
         );
 
         return {
-          order: localOrder,
+          order: failedOrder || prepared.order,
           providerError: error,
           creationFailed: true,
           reused: false,
@@ -208,30 +298,24 @@ async function createPremiumOrder(request, response) {
       }
 
       if (!providerOrder || !providerOrder.paymentSessionId) {
-        await localOrder.update(
-          {
-            status: "FAILED",
-            failureReason: "Cashfree did not return a payment session.",
-          },
-          { transaction }
+        const failedOrder = await failPremiumOrder(
+          prepared.order.id,
+          "Cashfree did not return a payment session."
         );
 
         return {
-          order: localOrder,
+          order: failedOrder || prepared.order,
           creationFailed: true,
           reused: false,
         };
       }
 
-      await localOrder.update(
-        {
-          cashfreeOrderId: providerOrder.cashfreeOrderId,
-          paymentSessionId: providerOrder.paymentSessionId,
-        },
-        { transaction }
+      const order = await finalizePremiumOrder(
+        prepared.order.id,
+        providerOrder
       );
 
-      return { order: localOrder, reused: false };
+      return { order: order || prepared.order, reused: false };
     });
   } catch (error) {
     if (error.statusCode === 409) {

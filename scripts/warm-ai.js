@@ -34,7 +34,7 @@ function directorySize(directory) {
   return { bytes, files };
 }
 
-(async () => {
+async function main() {
   const before = process.memoryUsage();
   const cache = directorySize(minilmProvider.getCacheDir());
   const startedAt = Date.now();
@@ -78,7 +78,13 @@ function directorySize(directory) {
     cacheEntries: status.cacheEntries,
     inferenceCount: status.inferenceCount,
   }, null, 2));
-})().catch((error) => {
-  console.error("AI setup failed:", error.message);
-  process.exit(1);
-});
+}
+
+void (async () => {
+  try {
+    await main();
+  } catch (error) {
+    console.error("AI setup failed:", error.message);
+    process.exit(1);
+  }
+})();

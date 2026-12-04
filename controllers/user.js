@@ -10,6 +10,7 @@ const {
   clearCsrfCookie,
 } = require("../middleware/csrf");
 const User = require("../models/user");
+const { sequelize } = require("../config/database");
 
 const SALT_ROUNDS = 10;
 const BCRYPT_MAX_PASSWORD_BYTES = 72;
@@ -110,19 +111,32 @@ async function signup(request, response) {
   }
 
   try {
-    const existingUser = await User.findOne({ where: { email: normalizedEmail } });
-
-    if (existingUser) {
-      return response.status(409).json({ message: "Email already registered" });
-    }
-
+    // Password hashing is CPU-bound, so it runs before the short transaction
+    // rather than keeping a database lock open during bcrypt.
     const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
 
-    // Explicit fields only; never spread request.body into the model.
-    const user = await User.create({
-      name: trimmedName,
-      email: normalizedEmail,
-      password: passwordHash,
+    const user = await sequelize.transaction(async (transaction) => {
+      const existingUser = await User.findOne({
+        where: { email: normalizedEmail },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (existingUser) {
+        const error = new Error("Email already registered");
+        error.statusCode = 409;
+        throw error;
+      }
+
+      // Explicit fields only; never spread request.body into the model.
+      return User.create(
+        {
+          name: trimmedName,
+          email: normalizedEmail,
+          password: passwordHash,
+        },
+        { transaction }
+      );
     });
 
     return response.status(201).json({
@@ -130,6 +144,12 @@ async function signup(request, response) {
       user: toPublicUser(user),
     });
   } catch (error) {
+    if (error.statusCode === 409) {
+      return response.status(409).json({ message: error.message });
+    }
+
+    // The unique index is the final guard for two registrations that race
+    // past the in-transaction existence check.
     if (error instanceof Sequelize.UniqueConstraintError) {
       return response.status(409).json({ message: "Email already registered" });
     }

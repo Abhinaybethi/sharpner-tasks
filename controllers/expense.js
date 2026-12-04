@@ -88,6 +88,48 @@ async function applyUserTotalDifference(
   );
 }
 
+/**
+ * Never clamps a wrong total to zero. If an amount-changing operation would
+ * leave the stored total below zero, the data is inconsistent (for example a
+ * row was removed outside the application) and the whole transaction is
+ * aborted so the discrepancy can be inspected instead of hidden.
+ */
+async function assertNonNegativeUserTotal(userId, transaction) {
+  const rows = await sequelize.query(
+    `SELECT (CAST(total_expense AS DECIMAL(18, 2)) < 0) AS isNegative
+       FROM users
+      WHERE id = :userId`,
+    {
+      replacements: { userId },
+      transaction,
+      type: sequelize.QueryTypes.SELECT,
+    }
+  );
+
+  if (rows.length === 0) {
+    const error = new Error("Authenticated user no longer exists.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (Number(rows[0].isNegative) === 1) {
+    const error = new Error(
+      "Stored expense total is inconsistent and the operation was rolled back."
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+}
+
+function respondToExpenseError(response, error, label) {
+  if (error.statusCode) {
+    return response.status(error.statusCode).json({ message: error.message });
+  }
+
+  console.error(`${label} request failed:`, error.name);
+  return response.status(500).json({ message: "Unexpected server error." });
+}
+
 function toPublicExpense(expense) {
   return {
     id: expense.id,
@@ -149,8 +191,7 @@ async function addExpense(request, response) {
       expense: toPublicExpense(expense),
     });
   } catch (error) {
-    console.error("Add expense request failed:", error.name);
-    return response.status(500).json({ message: "Unexpected server error." });
+    return respondToExpenseError(response, error, "Add expense");
   }
 }
 
@@ -205,10 +246,14 @@ async function deleteExpense(request, response) {
         return null;
       }
 
-      // A second delete request finds no row and therefore cannot decrement
-      // the total twice.
-      await decrementUserTotal(userId, expense.amount, transaction);
+      // The row is removed first. A concurrent or repeated DELETE therefore
+      // finds no row and cannot deduct the amount twice.
       await expense.destroy({ transaction });
+
+      // Exact decimal SQL arithmetic: the amount is never converted to a
+      // JavaScript float. If this update fails, the destroy above rolls back.
+      await decrementUserTotal(userId, expense.amount, transaction);
+      await assertNonNegativeUserTotal(userId, transaction);
 
       return expense;
     });
@@ -223,8 +268,7 @@ async function deleteExpense(request, response) {
       message: "Expense deleted successfully.",
     });
   } catch (error) {
-    console.error("Delete expense request failed:", error.name);
-    return response.status(500).json({ message: "Unexpected server error." });
+    return respondToExpenseError(response, error, "Delete expense");
   }
 }
 
@@ -296,6 +340,7 @@ async function updateExpense(request, response) {
         oldAmount,
         transaction
       );
+      await assertNonNegativeUserTotal(userId, transaction);
 
       return expense;
     });
@@ -311,8 +356,7 @@ async function updateExpense(request, response) {
       expense: toPublicExpense(updated),
     });
   } catch (error) {
-    console.error("Update expense request failed:", error.name);
-    return response.status(500).json({ message: "Unexpected server error." });
+    return respondToExpenseError(response, error, "Update expense");
   }
 }
 
@@ -402,6 +446,7 @@ async function patchExpense(request, response) {
           oldAmount,
           transaction
         );
+        await assertNonNegativeUserTotal(userId, transaction);
       }
 
       return expense;
@@ -418,8 +463,7 @@ async function patchExpense(request, response) {
       expense: toPublicExpense(updated),
     });
   } catch (error) {
-    console.error("Patch expense request failed:", error.name);
-    return response.status(500).json({ message: "Unexpected server error." });
+    return respondToExpenseError(response, error, "Patch expense");
   }
 }
 

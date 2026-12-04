@@ -73,7 +73,11 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error("Reconciliation failed:", error.name || "Error");
-  process.exitCode = 1;
-});
+void (async () => {
+  try {
+    await main();
+  } catch (error) {
+    console.error("Reconciliation failed:", error.name || "Error");
+    process.exitCode = 1;
+  }
+})();

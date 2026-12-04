@@ -119,9 +119,13 @@ async function startServer(port = process.env.PORT || 3000) {
   ) {
     // Warm the model in the background so HTTP startup is not delayed by the
     // first-run download. Requests still await the same load promise.
-    aiService.warmup().catch((error) => {
-      console.error("AI warmup failed:", error.message);
-    });
+    void (async () => {
+      try {
+        await aiService.warmup();
+      } catch (error) {
+        console.error("AI warmup failed:", error.message);
+      }
+    })();
   }
 
   return app.listen(port, () => {
@@ -130,10 +134,14 @@ async function startServer(port = process.env.PORT || 3000) {
 }
 
 if (require.main === module) {
-  startServer().catch((error) => {
-    console.error("Server startup failed:", error.message);
-    process.exit(1);
-  });
+  void (async () => {
+    try {
+      await startServer();
+    } catch (error) {
+      console.error("Server startup failed:", error.message);
+      process.exit(1);
+    }
+  })();
 }
 
 module.exports = app;

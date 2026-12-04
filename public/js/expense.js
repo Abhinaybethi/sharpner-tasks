@@ -106,6 +106,7 @@ let manualCategorySelected = false;
 let lastAiSuggestionSource = null;
 let lastAiSuggestedCategory = null;
 let aiProviderReady = false;
+let aiStatusPollTimer = null;
 
 function setFieldError(fieldName, message) {
   const map = {
@@ -629,28 +630,52 @@ async function handleGenerateInsights() {
   }
 }
 
+function clearAiStatusPoll() {
+  if (aiStatusPollTimer) {
+    clearTimeout(aiStatusPollTimer);
+    aiStatusPollTimer = null;
+  }
+}
+
+function scheduleAiStatusPoll() {
+  if (aiStatusPollTimer) return;
+  aiStatusPollTimer = setTimeout(() => {
+    aiStatusPollTimer = null;
+    fetchAiProviderStatus();
+  }, 2000);
+}
+
 function renderAiProviderStatus(status) {
   if (!aiProviderStatus || !aiProviderStatusText) return;
   const available = Boolean(status && status.available);
   aiProviderReady = available;
 
   if (!status || status.enabled === false) {
+    clearAiStatusPoll();
     aiProviderStatus.dataset.state = "fallback";
     aiProviderStatusText.textContent = "AI disabled · fallback ready";
     return;
   }
   if (available) {
+    clearAiStatusPoll();
+    const modelName = String(status.model || "");
+    const label =
+      status.provider === "minilm" || /minilm/i.test(modelName) ? "MiniLM" : modelName;
     aiProviderStatus.dataset.state = "online";
-    aiProviderStatusText.textContent = `Embedded AI ready${status.model ? ` · ${status.model}` : ""}`;
+    aiProviderStatusText.textContent = `AI Online${label ? ` · ${label}` : ""}`;
     return;
   }
-  if (status && (status.warmingUp || status.state === "loading")) {
-    aiProviderStatus.dataset.state = "loading";
-    aiProviderStatusText.textContent = "Embedded AI warming up";
+  if (status.state === "error" || status.reason) {
+    clearAiStatusPoll();
+    aiProviderStatus.dataset.state = "fallback";
+    aiProviderStatusText.textContent = "Fallback mode · AI unavailable";
     return;
   }
-  aiProviderStatus.dataset.state = "fallback";
-  aiProviderStatusText.textContent = "Fallback mode · AI unavailable";
+  // The model is still loading (or has not started yet). Keep polling so the
+  // badge switches to online as soon as real inference is available.
+  aiProviderStatus.dataset.state = "checking";
+  aiProviderStatusText.textContent = "AI Initializing";
+  scheduleAiStatusPoll();
 }
 
 async function fetchAiProviderStatus() {
@@ -865,7 +890,9 @@ function renderExpense(expense) {
   deleteButton.className = "delete-button";
   deleteButton.textContent = "Delete";
   deleteButton.setAttribute("aria-label", `Delete ${expense.description}`);
-  deleteButton.addEventListener("click", () => handleDeleteExpense(expense.id));
+  deleteButton.addEventListener("click", () =>
+    handleDeleteExpense(expense.id, deleteButton)
+  );
 
   actionButtons.append(editButton, deleteButton);
   actionsCell.appendChild(actionButtons);
@@ -1437,10 +1464,46 @@ async function handleAddExpense(event) {
   }
 }
 
-async function handleDeleteExpense(expenseId) {
+function setDeleteButtonBusy(button, busy) {
+  if (!button) return;
+
+  button.disabled = busy;
+  if (busy) {
+    button.setAttribute("aria-busy", "true");
+  } else if (typeof button.removeAttribute === "function") {
+    button.removeAttribute("aria-busy");
+  }
+}
+
+function invalidateSpendingInsights() {
+  if (insightsSummary) {
+    insightsSummary.textContent =
+      "Expenses changed. Click Generate Insights to refresh.";
+    insightsSummary.dataset.source = "";
+  }
+  if (insightsMetrics) {
+    insightsMetrics.replaceChildren();
+    insightsMetrics.hidden = true;
+  }
+  if (insightsSuggestions) {
+    insightsSuggestions.replaceChildren();
+    insightsSuggestions.hidden = true;
+  }
+  if (insightsSource) {
+    insightsSource.textContent = "";
+    insightsSource.dataset.source = "";
+    insightsSource.hidden = true;
+  }
+}
+
+async function handleDeleteExpense(expenseId, deleteButton) {
   if (!confirm("Are you sure you want to delete this expense?")) {
     return;
   }
+
+  // A disabled button prevents accidental duplicate DELETE requests while the
+  // first request is still in flight.
+  setDeleteButtonBusy(deleteButton, true);
 
   try {
     let response = await fetch(EXPENSE_DELETE_ENDPOINT(expenseId), {
@@ -1462,6 +1525,7 @@ async function handleDeleteExpense(expenseId) {
     }
 
     if (!response.ok) {
+      // Keep the row and the displayed totals untouched on failure.
       const data = await response.json().catch(() => ({}));
       setStatus(
         data.message || "Unable to delete expense. Please try again.",
@@ -1470,15 +1534,18 @@ async function handleDeleteExpense(expenseId) {
       return;
     }
 
-    // Update the table only after the backend confirms deletion.
+    // Update the table only after the backend confirms deletion. Rendering
+    // the table also recalculates the total and transaction count.
     renderExpenseTable(expenses.filter((expense) => expense.id !== expenseId));
-    if (insightsSummary) {
-      insightsSummary.textContent = "Expenses changed. Click Generate Insights to refresh.";
-      insightsSummary.dataset.source = "";
+    invalidateSpendingInsights();
+    if (leaderboardPanel && !leaderboardPanel.hidden) {
+      await fetchLeaderboard();
     }
     setStatus("Expense deleted successfully.", "success");
   } catch {
     setStatus("Unable to reach the server. Please try again.", "error");
+  } finally {
+    setDeleteButtonBusy(deleteButton, false);
   }
 }
 

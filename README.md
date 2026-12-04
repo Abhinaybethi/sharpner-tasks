@@ -110,6 +110,69 @@ and `public/css/login.css`:
 No frontend framework, Docker, MongoDB, AWS, or real-money payment processing is
 used.
 
+## Production reliability: async/await and transactions
+
+All application controllers, middleware, database services, and route handlers
+use `async`/`await` with `try`/`catch`. There are no remaining application-level
+`.then()`/`.catch()` Promise chains, no `async` callbacks passed to `forEach`,
+no un-awaited database operations, and no path that writes two HTTP responses.
+The only Promise sequencing left in the backend is the intentional in-process
+per-user order queue described below. Existing status codes and JSON response
+shapes are unchanged.
+
+Every state-changing database workflow uses a **managed Sequelize
+transaction**. The callback receives one transaction object, and every related
+query receives that same object. Read-only `GET` endpoints and AI-inference-only
+`POST` endpoints do not open transactions.
+
+| Workflow | Transaction boundary |
+| --- | --- |
+| User registration | Password hashed before the transaction; email check and user insert share one short transaction. The unique index remains the final race guard. |
+| Expense add | Lock owner row → insert expense → exact decimal increment → commit. |
+| Expense PUT/PATCH | Lock owner row → lock expense row → update fields → exact decimal difference → non-negative check → commit. |
+| Expense delete | Lock owner row → lock expense row → owner-scoped lookup → destroy → exact decimal decrement → non-negative check → commit. |
+| Premium order prepare | Lock user → expire stale checkout → insert local `PENDING` order → commit. |
+| Premium order finalize/fail | Short transaction updates provider IDs or persists `FAILED` after the external call returns. |
+| Premium activation (verification/webhook) | Lock order and user → mark order `SUCCESSFUL` once → activate membership → commit. |
+| AI correction persistence | Short transaction finds and locks the user/description row, then updates or inserts exactly one correction. |
+
+Expense mutations always acquire locks in the same order: **owner row first,
+expense row second**. This consistent ordering prevents concurrent
+add/edit/delete requests from deadlocking. `users.total_expense` is updated with
+SQL `DECIMAL(18,2)` arithmetic (`+ CAST(:amount AS DECIMAL(18,2))` and similar),
+never JavaScript floating point.
+
+External work is never performed while a database transaction is open. Cashfree
+order creation and payment-history fetches happen between short prepare/finalize
+transactions. The MiniLM model runs outside transactions, and AI correction
+persistence starts only after the embedding has been computed. Payment
+idempotency is preserved: a successful order is terminal, duplicate webhooks are
+safe, and an active checkout is reused instead of creating a second provider
+order. A small in-process per-user queue serialises order creation so a
+double-click cannot create two provider orders while waiters never hold database
+row locks.
+
+### Atomicity and rollback
+
+A managed transaction commits only when every statement inside it succeeds. If
+the expense row changes but the total update or consistency check fails, Sequelize
+rolls back the whole callback, restoring the original row and total. This
+protects against partial updates, duplicate deductions, and leaderboard drift.
+
+If an amount-changing operation would leave a stored total below zero, the
+application does **not** clamp it to zero. The inconsistency is detected inside
+the transaction, the operation is aborted with `409 Conflict`, and the
+transaction rolls back so the discrepancy can be inspected. The regular
+read-only audit is:
+
+```bash
+node scripts/reconcile-total-expenses.js
+```
+
+It compares `users.total_expense` with `SUM(expenses.amount)` without changing
+personal data. On 2026-12-04 it reported:
+`total_expense is consistent with expenses for every user.`
+
 ## Folder structure
 
 ```text
@@ -152,6 +215,7 @@ expense-tracker/
 │   ├── cashfree.js
 │   └── paymentReconciliation.js
 ├── scripts/
+│   ├── reconcile-total-expenses.js
 │   └── warm-ai.js
 ├── utils/
 │   └── expenseValidation.js
@@ -171,9 +235,14 @@ expense-tracker/
 ├── tests/
 │   ├── ai-embedded-focused.test.js
 │   ├── app.test.js
+│   ├── expense-edit-focused.test.js
 │   ├── expense-frontend.test.js
+│   ├── leaderboard-totals.test.js
 │   ├── login.test.js
 │   ├── payment-unit.test.js
+│   ├── premium-features.test.js
+│   ├── production-readiness-focused.test.js
+│   ├── ui-redesign-focused.test.js
 │   └── validation.test.js
 ├── .env.example
 ├── .gitignore
@@ -503,9 +572,24 @@ Requires `X-CSRF-Token`. Deletes only when both the expense ID and the
 authenticated user ID match. Returns the same `404 Expense not found.` for a
 missing expense and for another user's expense.
 
-The owner row is locked before the expense row. The stored total is decremented
-in the same transaction as the delete, so a failure rolls back both. A repeated
-delete finds no expense and returns `404` without decrementing the total again.
+The exact sequence is:
+
+1. Authenticate the JWT user and validate that the ID is a positive safe integer.
+2. Begin a managed Sequelize transaction.
+3. Lock the authenticated user's row, then the target expense row (consistent
+   owner → expense ordering).
+4. Retrieve the expense with **both** the expense ID and the authenticated user
+   ID. Missing and cross-user rows return `404` without changing anything.
+5. Delete the expense row.
+6. Decrement `users.total_expense` by the exact stored `DECIMAL` amount using SQL
+   arithmetic. The amount is never converted to a JavaScript float.
+7. Detect a negative result instead of clamping it. An inconsistent total aborts
+   the transaction with `409 Conflict` and rolls back both writes.
+8. Commit only after the delete and the total adjustment both succeed.
+
+Because the expense disappears before the deduction, a simultaneous or repeated
+`DELETE` finds no row and returns `404` without deducting the amount again. The
+frontend disables the row's Delete button while the request is pending.
 
 #### `PUT /expense/update-expense/:id`
 
@@ -791,7 +875,11 @@ aggregation used by the startup backfill.
 Authenticated and CSRF-protected. Creates or safely reuses a local `PENDING`
 order before opening checkout. Owner, amount, and currency are derived from the
 JWT user and server configuration. Premium users receive `409`; missing
-credentials return `503`; provider failures are persisted as `FAILED`.
+credentials return `503`; provider failures are persisted as `FAILED`. A short
+prepare transaction persists the local order, the Cashfree call runs with no
+database transaction open, and a short finalize/fail transaction records the
+result. A per-user in-process queue serialises double-clicks, and an active
+checkout is reused rather than starting a second provider order.
 
 #### `POST /api/premium/orders/:orderId/verify`
 
@@ -948,11 +1036,15 @@ cannot bypass authentication.
    affected row updates without a full page reload. The total spent recalculates.
 9. A confirmed expense is added to the existing table immediately; the form
    resets and totals update.
-10. Deleting asks for confirmation, waits for the backend, then removes the row.
-11. Every add/edit/delete updates `users.total_expense` inside the same database
-    transaction using SQL decimal arithmetic, so totals stay consistent without
-    JavaScript floating-point math. The same operations invalidate that user's
-    cached AI insights.
+10. Deleting asks for confirmation and disables that row's Delete button while
+    the request is pending. On success the row is removed, the total and
+    transaction count are recalculated, an open leaderboard is refreshed, and
+    the cached insight panel is invalidated. On failure the row, total, and count
+    stay unchanged and an error message is shown.
+11. Every add/edit/delete updates `users.total_expense` inside the same managed
+    database transaction using SQL decimal arithmetic, so totals stay consistent
+    without JavaScript floating-point math. The same operations invalidate that
+    user's cached AI insights.
 12. A `401` shows a session-expired message and redirects to login.
 
 ## Security controls
@@ -1126,6 +1218,50 @@ provider. It is a separate verification suite and was **not** executed as part o
 the five-test focused run recorded above, so no new result is claimed here. The
 last recorded run before the provider swap passed 5/5 in ~22.4 s on
 2026-12-04 against the old local model.
+
+### Focused production-readiness tests (requires MySQL and Chrome/Edge)
+
+```bash
+node --test tests/production-readiness-focused.test.js
+```
+
+This file contains exactly five tests and refuses to start unless `DB_NAME`
+looks like an isolated test database (for example `expense_tracker_test`):
+
+1. Successful deletion removes the expense and updates the stored user total.
+2. A deliberately corrupted total forces a failure between the delete and the
+   deduction; both writes roll back and the API returns `409`.
+3. Another user's expense cannot be deleted; no expense or total changes.
+4. Five simultaneous DELETE requests plus a repeated request deduct the amount
+   exactly once.
+5. Transactional expense creation, PUT/PATCH totals, mocked Cashfree membership
+   activation, AI correction insert/update, and a real headless Chrome/Edge
+   deletion that verifies the rendered table, total, and transaction count.
+
+Actual result on 2026-12-04 against `expense_tracker_test`:
+
+```text
+Test 1: successful deletion removes the expense and updates the user total
+Test 2: a failure between deletion and total adjustment rolls back both writes
+Test 3: another user's expense cannot be deleted and nothing changes
+Test 4: concurrent and repeated DELETE requests deduct exactly once
+Test 5: transactional writes stay consistent and the real browser updates table and totals
+
+tests 5
+suites 0
+pass 5
+fail 0
+duration_ms 3696.2708
+
+browser delete: rows=1, total=₹30.00, count=1,
+                status="Expense deleted successfully.", buttonDisabled=false
+```
+
+The same delete flow was also re-verified in a real browser against the restarted
+development server on `http://127.0.0.1:3000`: a temporary user's ₹120 expense
+was deleted, the table dropped to one row, the displayed total changed to
+`₹30.00`, the transaction count changed to `1`, and the API and database agreed.
+The temporary verification user and its rows were removed afterwards.
 
 ### Full suite (requires MySQL credentials in `.env`)
 
