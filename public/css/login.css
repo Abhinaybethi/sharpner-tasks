@@ -29,3 +29,80 @@
 .login-card .auth-switch {
   margin-top: 1.8rem;
 }
+
+/* Forgot password -------------------------------------------------------- */
+
+.forgot-password-link {
+  display: flex;
+  width: fit-content;
+  margin: 0.95rem auto 0;
+  padding: 0.2rem 0.35rem;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--ocean);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.forgot-password-link:hover {
+  color: var(--cyan);
+}
+
+.forgot-password-link:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.forgot-password-panel {
+  margin-top: 0.25rem;
+}
+
+.forgot-password-heading {
+  margin-bottom: 1.35rem;
+}
+
+.forgot-password-heading h2 {
+  margin: 0;
+  font-size: clamp(1.4rem, 2.6vw, 1.8rem);
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.04em;
+}
+
+.forgot-password-back {
+  display: flex;
+  width: fit-content;
+  margin: 1.1rem auto 0;
+  padding: 0.2rem 0.35rem;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.forgot-password-back:hover {
+  color: var(--ocean);
+}
+
+.forgot-password-back:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* Author display rules must not defeat the hidden attribute. */
+.forgot-password-link[hidden],
+.forgot-password-panel[hidden],
+#login-form[hidden],
+.login-card .auth-switch[hidden] {
+  display: none;
+}

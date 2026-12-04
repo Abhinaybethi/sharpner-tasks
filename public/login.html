@@ -176,6 +176,76 @@
             ></p>
           </form>
 
+          <button
+            type="button"
+            class="forgot-password-link"
+            id="forgot-password-trigger"
+            aria-controls="forgot-password-panel"
+            aria-expanded="false"
+          >
+            Forgot password?
+          </button>
+
+          <section
+            class="forgot-password-panel"
+            id="forgot-password-panel"
+            aria-labelledby="forgot-password-title"
+            hidden
+          >
+            <div class="card-heading forgot-password-heading">
+              <p class="eyebrow">Password help</p>
+              <h2 id="forgot-password-title">Reset your password</h2>
+              <p class="card-subtitle">
+                Enter the email you signed up with and we'll send you a reset
+                email.
+              </p>
+            </div>
+
+            <form id="forgot-password-form" novalidate>
+              <div class="field">
+                <label for="forgot-email">Email address</label>
+                <input
+                  type="email"
+                  id="forgot-email"
+                  name="email"
+                  inputmode="email"
+                  autocomplete="email"
+                  maxlength="255"
+                  placeholder="you@example.com"
+                  required
+                  aria-describedby="forgot-email-error"
+                  aria-invalid="false"
+                />
+                <p
+                  class="field-error"
+                  id="forgot-email-error"
+                  aria-live="polite"
+                ></p>
+              </div>
+
+              <button type="submit" class="submit-button" id="forgot-submit">
+                <span id="forgot-submit-label">Send reset email</span>
+              </button>
+
+              <p
+                class="form-status"
+                id="forgot-status"
+                role="status"
+                aria-live="polite"
+                tabindex="-1"
+                hidden
+              ></p>
+            </form>
+
+            <button
+              type="button"
+              class="forgot-password-back"
+              id="forgot-password-back"
+            >
+              Back to log in
+            </button>
+          </section>
+
           <p class="auth-switch">
             <span>New to Expense Tracker?</span>
             <a class="secondary-button" href="/signup">Sign up</a>

@@ -2,6 +2,8 @@
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LOGIN_ENDPOINT = "/user/login";
+const FORGOT_PASSWORD_ENDPOINT = "/password/forgotpassword";
+const FORGOT_RESET_ENDPOINT = "/forgotpassword/resetpassword";
 
 /** Short-lived credentials prepared for the login API. */
 let loginDraft = null;
@@ -208,6 +210,153 @@ function initializeLoginForm() {
       setFormBusy(false);
     }
   });
+
+  // Forgot password form handling
+  const forgotTrigger = document.getElementById("forgot-password-trigger");
+  const forgotPanel = document.getElementById("forgot-password-panel");
+  const forgotForm = document.getElementById("forgot-password-form");
+  const forgotEmail = document.getElementById("forgot-email");
+  const forgotEmailError = document.getElementById("forgot-email-error");
+  const forgotSubmit = document.getElementById("forgot-submit");
+  const forgotSubmitLabel = document.getElementById("forgot-submit-label");
+  const forgotStatus = document.getElementById("forgot-status");
+  const forgotBack = document.getElementById("forgot-password-back");
+  const loginForm = document.getElementById("login-form");
+
+  if (forgotTrigger && forgotPanel && forgotForm && forgotEmail) {
+    function setForgotFieldError(message) {
+      if (forgotEmailError) forgotEmailError.textContent = message;
+      forgotEmail.setAttribute("aria-invalid", message ? "true" : "false");
+    }
+
+    function setForgotStatus(message, type) {
+      if (!forgotStatus) return;
+
+      if (!message) {
+        forgotStatus.textContent = "";
+        forgotStatus.hidden = true;
+        delete forgotStatus.dataset.type;
+        return;
+      }
+
+      forgotStatus.textContent = message;
+      forgotStatus.dataset.type = type || "info";
+      forgotStatus.hidden = false;
+    }
+
+    function setForgotBusy(isBusy) {
+      forgotEmail.disabled = isBusy;
+      if (forgotSubmit) {
+        forgotSubmit.disabled = isBusy;
+        forgotSubmit.classList.toggle("is-loading", isBusy);
+      }
+      if (forgotSubmitLabel) {
+        forgotSubmitLabel.textContent = isBusy
+          ? "Sending…"
+          : "Send reset email";
+      }
+    }
+
+    function setForgotMode(isOpen) {
+      loginForm.hidden = isOpen;
+      forgotPanel.hidden = !isOpen;
+      forgotTrigger.hidden = isOpen;
+      forgotTrigger.setAttribute("aria-expanded", String(isOpen));
+
+      if (isOpen) {
+        setForgotStatus("");
+        setForgotFieldError("");
+        if (!forgotEmail.value) {
+          forgotEmail.value = "";
+        }
+        forgotEmail.focus();
+      } else {
+        setForgotStatus("");
+        setForgotFieldError("");
+        if (loginForm) loginForm.focus();
+      }
+    }
+
+    async function sendForgotPasswordRequest(emailValue) {
+      if (
+        typeof axios === "undefined" ||
+        !axios ||
+        typeof axios.post !== "function"
+      ) {
+        throw new Error("HTTP client unavailable.");
+      }
+
+      return axios.post(FORGOT_PASSWORD_ENDPOINT, { email: emailValue });
+    }
+
+    forgotTrigger.addEventListener("click", () => setForgotMode(true));
+
+    if (forgotBack) {
+      forgotBack.addEventListener("click", () => setForgotMode(false));
+    }
+
+    forgotEmail.addEventListener("input", () => {
+      setForgotStatus("");
+
+      if (forgotEmail.getAttribute("aria-invalid") === "true") {
+        setForgotFieldError(validateEmail(forgotEmail.value));
+      }
+    });
+
+    forgotEmail.addEventListener("blur", () => {
+      setForgotFieldError(validateEmail(forgotEmail.value));
+    });
+
+    forgotForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+
+      if (forgotSubmit && forgotSubmit.disabled) {
+        return;
+      }
+
+      const emailValue = forgotEmail.value.trim();
+      const errorMessage = validateEmail(emailValue);
+
+      setForgotFieldError(errorMessage);
+
+      if (errorMessage) {
+        setForgotStatus("Please fix the highlighted field.", "error");
+        forgotEmail.focus();
+        return;
+      }
+
+      setForgotStatus("Sending reset email…", "info");
+      setForgotBusy(true);
+
+      try {
+        const response = await sendForgotPasswordRequest(emailValue);
+        const message =
+          response &&
+          response.data &&
+          typeof response.data.message === "string" &&
+          response.data.message
+            ? response.data.message
+            : "If an account with that email exists, a reset link has been sent.";
+
+        setForgotStatus(message, "success");
+        forgotForm.reset();
+      } catch (error) {
+        const response = error && error.response;
+        const message =
+          response &&
+          response.data &&
+          typeof response.data.message === "string" &&
+          response.data.message
+            ? response.data.message
+            : "Unable to send the reset email. Please try again.";
+
+        setForgotStatus(message, "error");
+        if (forgotStatus) forgotStatus.focus();
+      } finally {
+        setForgotBusy(false);
+      }
+    });
+  }
 }
 
 if (typeof document !== "undefined") {

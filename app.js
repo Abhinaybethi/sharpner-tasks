@@ -6,6 +6,8 @@ const express = require("express");
 const path = require("path");
 const cookieParser = require("cookie-parser");
 const userRoutes = require("./routes/user");
+const passwordRoutes = require("./routes/password");
+const forgotPasswordRoutes = require("./routes/forgotPassword");
 const expenseRoutes = require("./routes/expense");
 const premiumRoutes = require("./routes/premium");
 const aiRoutes = require("./routes/ai");
@@ -55,6 +57,9 @@ app.get("/api/me", authenticate, (request, response) => {
 });
 
 app.use("/user", userRoutes);
+
+// Public forgot-password request/token routes.
+app.use("/forgotpassword", forgotPasswordRoutes);
 
 // Public page routes (unauthenticated).
 app.get(["/", "/signup"], (request, response) => {

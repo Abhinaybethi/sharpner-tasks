@@ -105,6 +105,7 @@ async function initializeDatabase() {
   require("../models/expense");
   require("../models/order");
   require("../models/aiCorrection");
+  require("../models/forgotPasswordRequest");
 
   await sequelize.sync();
   await migrateExistingSchema();

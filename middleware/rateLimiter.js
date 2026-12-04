@@ -25,6 +25,22 @@ const authLimiter = rateLimit({
   },
 });
 
+// Dedicated limiter for password-reset requests. These trigger an email, so
+// they are capped separately and more strictly than ordinary authentication
+// traffic.
+const passwordResetLimiter = rateLimit({
+  windowMs: positiveIntegerFromEnv(
+    "PASSWORD_RESET_RATE_LIMIT_WINDOW_MS",
+    DEFAULT_WINDOW_MS
+  ),
+  max: positiveIntegerFromEnv("PASSWORD_RESET_RATE_LIMIT_MAX", 5),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many password reset requests. Please try again later.",
+  },
+});
+
 // Dedicated limiter for AI endpoints. These calls may trigger local model
 // inference, so they are capped independently from authentication traffic.
 const aiLimiter = rateLimit({
@@ -40,4 +56,4 @@ const aiLimiter = rateLimit({
   },
 });
 
-module.exports = { authLimiter, aiLimiter };
+module.exports = { authLimiter, aiLimiter, passwordResetLimiter };
