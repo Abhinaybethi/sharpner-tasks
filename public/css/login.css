@@ -2,16 +2,16 @@
 
 .auth-shell--login .auth-aside {
   background: radial-gradient(
-      620px 360px at 90% 4%,
-      rgba(143, 211, 178, 0.24),
+      640px 380px at 92% 0%,
+      rgba(2, 234, 192, 0.38),
       transparent 64%
     ),
     radial-gradient(
-      480px 420px at 0% 100%,
-      rgba(79, 183, 133, 0.2),
+      520px 460px at 0% 100%,
+      rgba(1, 235, 113, 0.18),
       transparent 60%
     ),
-    linear-gradient(160deg, #0b5739 0%, #083e29 58%, #052b1c 100%);
+    linear-gradient(155deg, #001a8f 0%, #0034eb 38%, #007de9 72%, #04c7e9 100%);
 }
 
 .auth-shell--login .auth-aside__title {
@@ -24,4 +24,8 @@
 
 .login-card .field-hint {
   color: var(--muted);
+}
+
+.login-card .auth-switch {
+  margin-top: 1.8rem;
 }

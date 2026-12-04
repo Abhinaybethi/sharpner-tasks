@@ -3,8 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Track your daily expenses." />
-    <title>Expense Dashboard | Expense Tracker</title>
+    <meta
+      name="description"
+      content="Track expenses with local AI insights, smart entry and a private spending dashboard."
+    />
+    <title>Dashboard | Expense Tracker</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230034eb'/%3E%3Cstop offset='0.6' stop-color='%23007de9'/%3E%3Cstop offset='1' stop-color='%2302eac0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='43' font-family='Segoe UI,Arial' font-size='34' font-weight='700' fill='white' text-anchor='middle'%3E%E2%82%B9%3C/text%3E%3C/svg%3E"
+    />
     <link rel="stylesheet" href="/css/signup.css" />
     <link rel="stylesheet" href="/css/expense.css" />
     <script src="/js/expense.js" defer></script>
@@ -12,78 +19,177 @@
   <body class="dashboard-body">
     <div class="app-shell">
       <header class="app-bar" aria-label="Expense Tracker">
-        <a class="brand" href="/expense/dashboard" aria-label="Expense Tracker dashboard">
-          <span class="brand-mark" aria-hidden="true">₹</span>
-          <span class="brand-name">Expense Tracker</span>
+        <a class="brand app-brand" href="/expense/dashboard" aria-label="Expense Tracker dashboard">
+          <span class="brand-mark app-brand__mark" aria-hidden="true">₹</span>
+          <span class="app-brand__copy">
+            <span class="brand-name">Expense Tracker</span>
+            <span class="brand-tagline">Local AI money clarity</span>
+          </span>
         </a>
 
         <div class="dashboard-actions">
-          <span class="ai-provider-status" id="ai-provider-status" data-state="checking" aria-live="polite">
+          <span
+            class="ai-provider-status"
+            id="ai-provider-status"
+            data-state="checking"
+            aria-live="polite"
+          >
             <span class="ai-provider-dot" aria-hidden="true"></span>
             <span id="ai-provider-status-text">Checking AI…</span>
           </span>
+
           <span class="premium-badge" id="premium-badge" hidden>
-            Premium member
+            <span aria-hidden="true">★</span> Premium
           </span>
+
           <button
-            class="secondary-button leaderboard-button"
+            class="nav-button leaderboard-button"
             id="leaderboard-button"
             type="button"
             hidden
           >
-            Show Leaderboard
+            <span aria-hidden="true">🏆</span> Leaderboard
           </button>
-          <button class="premium-button" id="premium-button" type="button" hidden>
-            <span class="premium-button__label">Buy Premium Membership</span>
-            <span class="premium-button__price" id="premium-price"></span>
-          </button>
-          <span class="user-greeting" id="user-greeting"
-            >Welcome back, <span id="user-name">User</span></span
-          >
+
+          <span class="user-greeting" id="user-greeting">
+            <span class="user-avatar" aria-hidden="true">₹</span>
+            <span class="user-greeting__text">
+              <span class="user-greeting__label">Signed in as</span>
+              <span id="user-name">User</span>
+            </span>
+          </span>
+
           <button class="logout-button" id="logout-button" type="button">
-            Logout
+            Log out
           </button>
         </div>
       </header>
 
-      <h2 class="premium-headline" id="premium-headline" hidden>
-        You are a premium user now
-      </h2>
-
-      <p
-        class="premium-status"
-        id="premium-status"
-        role="status"
-        aria-live="polite"
-        hidden
-      ></p>
-
       <main class="dashboard-main">
-        <section class="dashboard-overview" aria-labelledby="expense-title">
-          <div class="overview-copy">
-            <p class="eyebrow">Overview</p>
-            <h1 id="expense-title">Your Expenses</h1>
-            <p class="overview-subtitle">
-              Track your everyday spending in Indian rupees.
+        <section class="dashboard-hero" aria-labelledby="expense-title">
+          <div class="hero-copy">
+            <p class="eyebrow eyebrow--light">Overview</p>
+            <h1 id="expense-title">Your money, in focus.</h1>
+            <p class="hero-subtitle">
+              Track every rupee, spot patterns, and let your local AI handle the
+              busywork. Everything stays on your machine.
             </p>
+            <div class="hero-chips" aria-label="Highlights">
+              <span class="hero-chip">
+                <span class="hero-chip__dot hero-chip__dot--turquoise" aria-hidden="true"></span>
+                Local AI
+              </span>
+              <span class="hero-chip">
+                <span class="hero-chip__dot hero-chip__dot--cyan" aria-hidden="true"></span>
+                Private by design
+              </span>
+              <span class="hero-chip">
+                <span class="hero-chip__dot hero-chip__dot--emerald" aria-hidden="true"></span>
+                Instant insights
+              </span>
+            </div>
           </div>
 
-          <div class="summary">
-            <article class="summary-item summary-item--primary">
-              <p class="summary-label">Total spent</p>
+          <div class="summary" aria-label="Expense summary">
+            <article class="summary-card summary-card--primary">
+              <div class="summary-card__top">
+                <span class="summary-card__icon" aria-hidden="true">₹</span>
+                <span class="summary-label">Total spent</span>
+              </div>
               <p class="summary-value" id="total-amount">₹0.00</p>
               <span class="summary-meta">All recorded expenses</span>
             </article>
-            <article class="summary-item">
-              <p class="summary-label">Transactions</p>
+
+            <article class="summary-card">
+              <div class="summary-card__top">
+                <span class="summary-card__icon" aria-hidden="true">≡</span>
+                <span class="summary-label">Transactions</span>
+              </div>
               <p class="summary-value" id="transaction-count">0</p>
               <span class="summary-meta">Entries in your ledger</span>
             </article>
+
+            <article class="summary-card">
+              <div class="summary-card__top">
+                <span class="summary-card__icon" aria-hidden="true">↗</span>
+                <span class="summary-label">Average expense</span>
+              </div>
+              <p class="summary-value" id="average-amount">₹0.00</p>
+              <span class="summary-meta">Per transaction</span>
+            </article>
+
+            <article class="summary-card summary-card--accent">
+              <div class="summary-card__top">
+                <span class="summary-card__icon" aria-hidden="true">◆</span>
+                <span class="summary-label">Top category</span>
+              </div>
+              <p class="summary-value summary-value--category" id="top-category">—</p>
+              <span class="summary-meta" id="top-category-meta">
+                Add expenses to reveal your biggest category
+              </span>
+            </article>
+          </div>
+        </section>
+
+        <section
+          class="premium-banner"
+          id="premium-banner"
+          aria-labelledby="premium-banner-title"
+        >
+          <div class="premium-banner__glow" aria-hidden="true"></div>
+          <div class="premium-banner__content">
+            <p class="eyebrow eyebrow--light">Premium membership</p>
+            <h2 id="premium-banner-title">See where you stand.</h2>
+            <p class="premium-banner__copy">
+              Unlock the live leaderboard and compare your total spending with
+              everyone else. One membership, every month.
+            </p>
+            <ul class="premium-perks">
+              <li>
+                <span class="premium-perks__icon" aria-hidden="true">🏆</span>
+                Premium leaderboard access
+              </li>
+              <li>
+                <span class="premium-perks__icon" aria-hidden="true">⚡</span>
+                Instant ranking updates
+              </li>
+              <li>
+                <span class="premium-perks__icon" aria-hidden="true">🔒</span>
+                Secure Cashfree checkout
+              </li>
+            </ul>
+          </div>
+
+          <div class="premium-banner__actions">
+            <p class="premium-headline" id="premium-headline" hidden>
+              You are a premium user now
+            </p>
+            <button class="premium-button" id="premium-button" type="button" hidden>
+              <span class="premium-button__label">Buy Premium Membership</span>
+              <span class="premium-button__price" id="premium-price"></span>
+            </button>
+            <p
+              class="premium-status"
+              id="premium-status"
+              role="status"
+              aria-live="polite"
+              hidden
+            ></p>
           </div>
         </section>
 
         <div class="dashboard-grid">
           <section class="panel panel--form" aria-labelledby="add-expense-title">
+            <button
+              class="modal-close"
+              id="edit-modal-close"
+              type="button"
+              aria-label="Close edit expense"
+              hidden
+            >
+              ×
+            </button>
+
             <div class="panel-heading">
               <p class="eyebrow">Quick entry</p>
               <h2 id="add-expense-title">Add an expense</h2>
@@ -93,9 +199,13 @@
             </div>
 
             <div class="smart-entry" aria-labelledby="smart-add-title">
-              <label class="smart-entry__label" for="smart-expense-input" id="smart-add-title">
-                Smart Add Expense
-              </label>
+              <div class="smart-entry__top">
+                <span class="smart-entry__icon" aria-hidden="true">✨</span>
+                <label class="smart-entry__label" for="smart-expense-input" id="smart-add-title">
+                  Smart Add Expense
+                </label>
+                <span class="smart-entry__tag">Natural language</span>
+              </div>
               <div class="smart-entry__row">
                 <input
                   type="text"
@@ -117,16 +227,19 @@
             <form id="expense-form" novalidate>
               <div class="field">
                 <label for="expense-amount">Amount spent (₹)</label>
-                <input
-                  type="text"
-                  id="expense-amount"
-                  name="amount"
-                  inputmode="decimal"
-                  placeholder="e.g. 250.00"
-                  required
-                  aria-describedby="amount-error"
-                  aria-invalid="false"
-                />
+                <div class="input-shell">
+                  <span class="input-shell__prefix" aria-hidden="true">₹</span>
+                  <input
+                    type="text"
+                    id="expense-amount"
+                    name="amount"
+                    inputmode="decimal"
+                    placeholder="e.g. 250.00"
+                    required
+                    aria-describedby="amount-error"
+                    aria-invalid="false"
+                  />
+                </div>
                 <p class="field-error" id="amount-error" aria-live="polite"></p>
               </div>
 
@@ -177,6 +290,9 @@
                   <option value="Rent">Rent</option>
                   <option value="Other">Other</option>
                 </select>
+                <p class="field-hint">
+                  AI suggests a category. Choose a different one to override it.
+                </p>
                 <p
                   class="field-error"
                   id="category-error"
@@ -234,7 +350,8 @@
 
               <div id="empty-state" class="empty-state" hidden>
                 <span class="empty-state__icon" aria-hidden="true">₹</span>
-                <span>No expenses yet. Add your first expense to get started.</span>
+                <span class="empty-state__title">No expenses yet</span>
+                <span>Add your first expense to get started.</span>
               </div>
             </div>
           </section>
@@ -246,12 +363,16 @@
               <p class="eyebrow">AI insights</p>
               <h2 id="insights-title">AI Spending Insights</h2>
             </div>
-            <button type="button" class="insights-button" id="generate-insights-button">
-              Generate Insights
-            </button>
+            <div class="insights-actions">
+              <span class="insights-source" id="insights-source" hidden></span>
+              <button type="button" class="insights-button" id="generate-insights-button">
+                Generate Insights
+              </button>
+            </div>
           </div>
           <p class="panel-subtitle">
-            Generated on demand from your expenses only. Totals are calculated by the app, not the AI.
+            Generated on demand from your expenses only. Totals are calculated by
+            the app, not the AI.
           </p>
           <div class="insights-metrics" id="insights-metrics" hidden></div>
           <p class="insights-summary" id="insights-summary" role="status" aria-live="polite">
@@ -281,6 +402,7 @@
           <div class="table-wrapper">
             <table
               id="leaderboard-table"
+              class="leaderboard-table"
               aria-label="Premium user leaderboard"
             >
               <thead>
@@ -308,7 +430,20 @@
         </section>
       </main>
 
-      <footer class="app-footer">Simple tracking. Clear decisions.</footer>
+      <footer class="app-footer">
+        <span>Simple tracking. Clear decisions.</span>
+        <span class="app-footer__badge">
+          <span class="app-footer__dot" aria-hidden="true"></span>
+          Local AI · private by design
+        </span>
+      </footer>
     </div>
+
+    <div
+      class="edit-modal-backdrop"
+      id="edit-modal-backdrop"
+      aria-hidden="true"
+      hidden
+    ></div>
   </body>
 </html>

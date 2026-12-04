@@ -1,33 +1,69 @@
+/* Expense Tracker shared foundation ------------------------------------- *
+ * Ocean / turquoise design system used by the auth pages and dashboard.
+ * Palette: Turquoise #02EAC0, Ocean Blue #007DE9, Cyan #04C7E9,
+ * Emerald Green #01EB71, Royal Blue #0034EB, Sky Cyan #4FD3ED.
+ * ----------------------------------------------------------------------- */
+
 :root {
-  --green-50: #f2f9f5;
-  --green-100: #dcf2e5;
-  --green-200: #b9e4cd;
-  --green-300: #8fd3b2;
-  --green-400: #4fb785;
-  --green-500: #23996a;
-  --green-600: #0f7a4d;
-  --green-700: #0b5f3c;
-  --green-800: #084a2f;
-  --green-900: #053423;
-  --ink: #10231b;
-  --ink-soft: #31473c;
-  --muted: #61776b;
-  --border: #e0e9e3;
-  --border-strong: #cfddd5;
+  --turquoise: #02eac0;
+  --ocean: #007de9;
+  --cyan: #04c7e9;
+  --emerald: #01eb71;
+  --royal: #0034eb;
+  --sky: #4fd3ed;
+
+  --turquoise-50: #e6fffa;
+  --turquoise-100: #c8fff1;
+  --turquoise-200: #8ffce4;
+  --ocean-50: #eaf4ff;
+  --ocean-100: #d3e8ff;
+  --ocean-200: #a9d1ff;
+  --cyan-50: #e9fafe;
+  --cyan-100: #cbf3fb;
+  --royal-50: #edf1ff;
+  --royal-100: #dbe3ff;
+
+  --ink: #071a33;
+  --ink-soft: #22395c;
+  --muted: #5c7290;
+  --border: #dde9f7;
+  --border-strong: #c6dbf0;
   --surface: #ffffff;
-  --canvas: #f4f7f5;
-  --danger: #b42318;
-  --danger-bg: #fef4f2;
-  --danger-border: #f6d3cd;
+  --surface-soft: #f7fbff;
+  --canvas: #f3f9ff;
   --white: #ffffff;
-  --radius-xl: 26px;
-  --radius-lg: 18px;
-  --radius-md: 12px;
-  --radius-sm: 9px;
-  --shadow: 0 1px 2px rgba(16, 35, 27, 0.04),
-    0 18px 45px -30px rgba(15, 60, 40, 0.35);
-  --shadow-panel: 0 1px 2px rgba(16, 35, 27, 0.05),
-    0 24px 55px -40px rgba(16, 35, 27, 0.45);
+
+  --danger: #c0264a;
+  --danger-bg: #fff3f6;
+  --danger-border: #f6c9d5;
+
+  --radius-xl: 30px;
+  --radius-lg: 22px;
+  --radius-md: 14px;
+  --radius-sm: 10px;
+
+  --gradient-primary: linear-gradient(
+    135deg,
+    #0034eb 0%,
+    #007de9 44%,
+    #04c7e9 74%,
+    #02eac0 100%
+  );
+  --gradient-soft: linear-gradient(
+    135deg,
+    rgba(0, 52, 235, 0.08) 0%,
+    rgba(4, 199, 233, 0.1) 52%,
+    rgba(2, 234, 192, 0.14) 100%
+  );
+  --gradient-turquoise: linear-gradient(135deg, #04c7e9 0%, #02eac0 100%);
+  --gradient-ocean: linear-gradient(135deg, #0034eb 0%, #007de9 100%);
+
+  --shadow: 0 1px 2px rgba(7, 26, 51, 0.04),
+    0 18px 45px -30px rgba(0, 52, 235, 0.35);
+  --shadow-panel: 0 1px 2px rgba(7, 26, 51, 0.05),
+    0 24px 60px -42px rgba(0, 52, 235, 0.42);
+  --focus-ring: 0 0 0 4px rgba(4, 199, 233, 0.2);
+
   --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui,
     -apple-system, Roboto, Helvetica, Arial, sans-serif;
 }
@@ -51,14 +87,19 @@ body {
   place-items: center;
   color: var(--ink);
   background: radial-gradient(
-      900px 500px at 0% 0%,
-      rgba(35, 153, 106, 0.1),
-      transparent 60%
+      920px 540px at 6% -12%,
+      rgba(2, 234, 192, 0.16),
+      transparent 62%
     ),
     radial-gradient(
-      700px 500px at 100% 100%,
-      rgba(15, 122, 77, 0.08),
-      transparent 60%
+      820px 540px at 102% -4%,
+      rgba(4, 199, 233, 0.15),
+      transparent 58%
+    ),
+    radial-gradient(
+      760px 620px at 50% 118%,
+      rgba(0, 52, 235, 0.09),
+      transparent 62%
     ),
     var(--canvas);
   line-height: 1.5;
@@ -71,8 +112,8 @@ body {
 }
 
 ::selection {
-  background: var(--green-200);
-  color: var(--green-900);
+  background: var(--turquoise-200);
+  color: #003f39;
 }
 
 h1,
@@ -83,20 +124,20 @@ p {
 }
 
 a {
-  color: var(--green-700);
+  color: var(--ocean);
 }
 
 .eyebrow {
   margin: 0 0 0.55rem;
-  color: var(--green-600);
+  color: var(--ocean);
   font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
+  font-weight: 800;
+  letter-spacing: 0.15em;
   text-transform: uppercase;
 }
 
 .eyebrow--light {
-  color: var(--green-200);
+  color: var(--turquoise);
 }
 
 /* Brand ------------------------------------------------------------------ */
@@ -104,7 +145,7 @@ a {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.7rem;
   color: inherit;
   text-decoration: none;
 }
@@ -112,36 +153,46 @@ a {
 .brand-mark {
   display: grid;
   place-items: center;
-  width: 2.4rem;
-  height: 2.4rem;
-  border-radius: 0.85rem;
-  background: linear-gradient(145deg, var(--green-500), var(--green-700));
+  width: 2.55rem;
+  height: 2.55rem;
+  border-radius: 0.95rem;
+  background: var(--gradient-primary);
   color: var(--white);
-  font-size: 1.1rem;
-  font-weight: 700;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25),
-    0 8px 18px -10px rgba(9, 74, 47, 0.8);
+  font-size: 1.15rem;
+  font-weight: 800;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 12px 22px -12px rgba(0, 52, 235, 0.8);
 }
 
 .brand-name {
-  font-size: 1.02rem;
-  font-weight: 700;
+  font-size: 1.04rem;
+  font-weight: 800;
   letter-spacing: -0.02em;
+}
+
+.brand-tagline {
+  display: block;
+  margin-top: 0.08rem;
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 /* Auth shell ------------------------------------------------------------- */
 
 .auth-shell {
+  position: relative;
   width: min(1180px, 100%);
   min-height: min(780px, calc(100vh - 5rem));
   display: grid;
   grid-template-columns: 1.05fr 1fr;
   overflow: hidden;
   background: var(--surface);
-  border: 1px solid rgba(16, 35, 27, 0.08);
+  border: 1px solid rgba(7, 26, 51, 0.07);
   border-radius: var(--radius-xl);
-  box-shadow: 0 40px 90px -50px rgba(8, 58, 38, 0.55),
-    0 2px 6px rgba(16, 35, 27, 0.04);
+  box-shadow: 0 45px 100px -55px rgba(0, 52, 235, 0.55),
+    0 2px 6px rgba(7, 26, 51, 0.04);
 }
 
 .auth-aside {
@@ -153,18 +204,18 @@ a {
   gap: 2rem;
   padding: 2.75rem 2.75rem 2.5rem;
   overflow: hidden;
-  color: #eaf6ef;
+  color: #eaf6ff;
   background: radial-gradient(
-      600px 340px at 88% 0%,
-      rgba(143, 211, 178, 0.28),
-      transparent 65%
+      620px 360px at 92% 0%,
+      rgba(2, 234, 192, 0.36),
+      transparent 64%
     ),
     radial-gradient(
-      520px 420px at 0% 100%,
-      rgba(79, 183, 133, 0.18),
-      transparent 60%
+      540px 460px at 0% 100%,
+      rgba(79, 211, 237, 0.26),
+      transparent 62%
     ),
-    linear-gradient(155deg, #0a5135 0%, #083d28 55%, #052b1c 100%);
+    linear-gradient(155deg, #001a8f 0%, #0034eb 34%, #007de9 68%, #04c7e9 100%);
 }
 
 .auth-aside::before {
@@ -173,21 +224,17 @@ a {
   inset: 0;
   z-index: -1;
   background-image: linear-gradient(
-      rgba(255, 255, 255, 0.045) 1px,
+      rgba(255, 255, 255, 0.05) 1px,
       transparent 1px
     ),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
   background-size: 48px 48px;
   -webkit-mask-image: linear-gradient(
     to bottom,
-    rgba(0, 0, 0, 0.55),
-    transparent 88%
+    rgba(0, 0, 0, 0.6),
+    transparent 90%
   );
-  mask-image: linear-gradient(
-    to bottom,
-    rgba(0, 0, 0, 0.55),
-    transparent 88%
-  );
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.6), transparent 90%);
 }
 
 .auth-aside::after {
@@ -196,10 +243,12 @@ a {
   top: -8rem;
   right: -9rem;
   z-index: -1;
-  width: 22rem;
-  height: 22rem;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  width: 23rem;
+  height: 23rem;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 50%;
+  box-shadow: 0 0 0 3rem rgba(255, 255, 255, 0.035),
+    0 0 0 6rem rgba(255, 255, 255, 0.025);
 }
 
 .auth-aside .brand {
@@ -207,31 +256,57 @@ a {
 }
 
 .auth-aside .brand-mark {
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.28);
   box-shadow: none;
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
 }
 
+.auth-aside .brand-tagline {
+  color: rgba(234, 246, 255, 0.62);
+}
+
 .auth-aside__body {
-  max-width: 26rem;
+  max-width: 27rem;
 }
 
 .auth-aside__title {
   margin: 0.35rem 0 1rem;
   color: #ffffff;
-  font-size: clamp(2rem, 3vw, 2.65rem);
-  font-weight: 700;
-  line-height: 1.08;
+  font-size: clamp(2rem, 3vw, 2.7rem);
+  font-weight: 800;
+  line-height: 1.06;
   letter-spacing: -0.045em;
 }
 
 .auth-aside__copy {
   margin: 0;
-  color: rgba(234, 246, 239, 0.72);
+  color: rgba(234, 246, 255, 0.76);
   font-size: 0.97rem;
   line-height: 1.65;
+}
+
+.auth-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1.35rem;
+}
+
+.auth-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.32rem 0.7rem;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #eaf6ff;
+  font-size: 0.72rem;
+  font-weight: 600;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
 }
 
 .auth-points {
@@ -246,7 +321,7 @@ a {
   display: flex;
   align-items: flex-start;
   gap: 0.65rem;
-  color: rgba(234, 246, 239, 0.82);
+  color: rgba(234, 246, 255, 0.84);
   font-size: 0.89rem;
 }
 
@@ -254,14 +329,14 @@ a {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  width: 1.35rem;
-  height: 1.35rem;
+  width: 1.4rem;
+  height: 1.4rem;
   margin-top: 0.05rem;
-  border: 1px solid rgba(143, 211, 178, 0.28);
+  border: 1px solid rgba(2, 234, 192, 0.46);
   border-radius: 50%;
-  background: rgba(143, 211, 178, 0.18);
-  color: var(--green-200);
-  font-size: 0.68rem;
+  background: rgba(2, 234, 192, 0.22);
+  color: #c8fff1;
+  font-size: 0.66rem;
   font-weight: 800;
 }
 
@@ -272,12 +347,12 @@ a {
   width: 100%;
   max-width: 25rem;
   padding: 1.15rem 1.25rem 1.2rem;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.07);
-  box-shadow: 0 24px 50px -30px rgba(0, 0, 0, 0.6);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 24px 55px -30px rgba(0, 12, 60, 0.75);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
 }
 
 .preview-card__header {
@@ -285,7 +360,7 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  color: rgba(234, 246, 239, 0.6);
+  color: rgba(234, 246, 255, 0.66);
   font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.07em;
@@ -294,10 +369,10 @@ a {
 
 .preview-badge {
   padding: 0.2rem 0.55rem;
-  border: 1px solid rgba(143, 211, 178, 0.3);
+  border: 1px solid rgba(2, 234, 192, 0.45);
   border-radius: 999px;
-  background: rgba(143, 211, 178, 0.16);
-  color: var(--green-200);
+  background: rgba(2, 234, 192, 0.22);
+  color: #c8fff1;
   font-size: 0.64rem;
   letter-spacing: 0.05em;
 }
@@ -306,13 +381,13 @@ a {
   margin: 0.7rem 0 0.95rem;
   color: #ffffff;
   font-size: 1.9rem;
-  font-weight: 700;
+  font-weight: 800;
   letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
 }
 
 .preview-total small {
-  color: rgba(234, 246, 239, 0.55);
+  color: rgba(234, 246, 255, 0.55);
   font-size: 0.95rem;
   font-weight: 600;
 }
@@ -323,17 +398,17 @@ a {
   gap: 0.45rem;
   height: 4.25rem;
   padding-bottom: 0.35rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .preview-chart span {
   flex: 1 1 0;
   min-height: 14%;
-  border-radius: 0.35rem 0.35rem 0 0;
+  border-radius: 0.4rem 0.4rem 0 0;
   background: linear-gradient(
     180deg,
-    rgba(143, 211, 178, 0.9),
-    rgba(79, 183, 133, 0.35)
+    rgba(2, 234, 192, 0.95),
+    rgba(4, 199, 233, 0.28)
   );
 }
 
@@ -370,18 +445,18 @@ a {
   justify-content: space-between;
   gap: 1rem;
   margin-top: 0.8rem;
-  color: rgba(234, 246, 239, 0.6);
+  color: rgba(234, 246, 255, 0.66);
   font-size: 0.72rem;
 }
 
 .preview-trend {
-  color: var(--green-200);
-  font-weight: 600;
+  color: var(--turquoise);
+  font-weight: 700;
 }
 
 .auth-aside__foot {
   margin: 0;
-  color: rgba(234, 246, 239, 0.45);
+  color: rgba(234, 246, 255, 0.5);
   font-size: 0.74rem;
 }
 
@@ -392,7 +467,12 @@ a {
   flex-direction: column;
   justify-content: center;
   padding: 2.75rem clamp(2rem, 4vw, 3.5rem);
-  background: linear-gradient(180deg, #ffffff, #fbfdfc);
+  background: radial-gradient(
+      520px 320px at 100% 0%,
+      rgba(4, 199, 233, 0.08),
+      transparent 62%
+    ),
+    linear-gradient(180deg, #ffffff, #f8fcff);
 }
 
 .auth-panel {
@@ -412,10 +492,10 @@ a {
 
 .card-heading h1 {
   margin: 0;
-  font-size: clamp(1.75rem, 3vw, 2.15rem);
-  font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: -0.04em;
+  font-size: clamp(1.75rem, 3vw, 2.2rem);
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.045em;
 }
 
 .card-subtitle {
@@ -436,7 +516,7 @@ a {
   margin-bottom: 0.4rem;
   color: var(--ink-soft);
   font-size: 0.85rem;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .field input,
@@ -446,7 +526,7 @@ a {
   padding: 0.72rem 0.9rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
-  background: #fbfdfc;
+  background: var(--surface-soft);
   color: var(--ink);
   font: inherit;
   font-size: 0.94rem;
@@ -455,20 +535,20 @@ a {
 }
 
 .field input::placeholder {
-  color: #9aa9a0;
+  color: #93a7bf;
 }
 
 .field input:hover,
 .field select:hover {
-  border-color: #b9cfc2;
+  border-color: #a9c8ea;
 }
 
 .field input:focus-visible,
 .field select:focus-visible {
   outline: none;
-  border-color: var(--green-500);
+  border-color: var(--cyan);
   background: #ffffff;
-  box-shadow: 0 0 0 4px rgba(35, 153, 106, 0.13);
+  box-shadow: var(--focus-ring);
 }
 
 .field input:disabled,
@@ -486,7 +566,7 @@ a {
 
 .field input[aria-invalid="true"]:focus-visible,
 .field select[aria-invalid="true"]:focus-visible {
-  box-shadow: 0 0 0 4px rgba(180, 35, 24, 0.12);
+  box-shadow: 0 0 0 4px rgba(192, 38, 74, 0.12);
 }
 
 .password-row {
@@ -506,24 +586,24 @@ a {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: #ffffff;
-  color: var(--green-700);
+  color: var(--ocean);
   font: inherit;
   font-size: 0.82rem;
-  font-weight: 600;
+  font-weight: 700;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease,
     box-shadow 0.15s ease;
 }
 
 .password-toggle:hover {
-  border-color: var(--green-300);
-  background: var(--green-50);
+  border-color: var(--sky);
+  background: var(--cyan-50);
 }
 
 .password-toggle:focus-visible {
   outline: none;
-  border-color: var(--green-500);
-  box-shadow: 0 0 0 4px rgba(35, 153, 106, 0.13);
+  border-color: var(--cyan);
+  box-shadow: var(--focus-ring);
 }
 
 .field-hint {
@@ -537,7 +617,7 @@ a {
   margin: 0.35rem 0 0;
   color: var(--danger);
   font-size: 0.79rem;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 /* Buttons ---------------------------------------------------------------- */
@@ -549,29 +629,30 @@ a {
   justify-content: center;
   gap: 0.55rem;
   width: 100%;
-  min-height: 3.05rem;
+  min-height: 3.1rem;
   margin-top: 0.5rem;
   padding: 0.8rem 1rem;
   border: none;
   border-radius: var(--radius-md);
-  background: linear-gradient(145deg, var(--green-600), var(--green-700));
+  background: var(--gradient-primary);
+  background-size: 140% 140%;
   color: var(--white);
   font: inherit;
   font-size: 0.95rem;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.01em;
   cursor: pointer;
-  box-shadow: 0 12px 24px -14px rgba(9, 95, 60, 0.85),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  box-shadow: 0 16px 30px -16px rgba(0, 52, 235, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
   transition: transform 0.15s ease, box-shadow 0.15s ease,
-    background-color 0.15s ease;
+    background-position 0.35s ease;
 }
 
 .submit-button:hover:not(:disabled) {
   transform: translateY(-1px);
-  background: linear-gradient(145deg, var(--green-500), var(--green-700));
-  box-shadow: 0 16px 30px -14px rgba(9, 95, 60, 0.9),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  background-position: 100% 0;
+  box-shadow: 0 20px 36px -16px rgba(0, 52, 235, 0.95),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }
 
 .submit-button:active:not(:disabled) {
@@ -580,8 +661,8 @@ a {
 
 .submit-button:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 4px rgba(35, 153, 106, 0.22),
-    0 12px 24px -14px rgba(9, 95, 60, 0.85);
+  box-shadow: 0 0 0 4px rgba(4, 199, 233, 0.28),
+    0 16px 30px -16px rgba(0, 52, 235, 0.9);
 }
 
 .submit-button:disabled {
@@ -612,10 +693,10 @@ a {
   padding: 0.7rem 0.85rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--green-50);
-  color: var(--green-800);
+  background: var(--turquoise-50);
+  color: #046b5a;
   font-size: 0.85rem;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .form-status[data-type="error"] {
@@ -625,9 +706,15 @@ a {
 }
 
 .form-status[data-type="success"] {
-  border-color: var(--green-200);
-  background: var(--green-100);
-  color: var(--green-800);
+  border-color: var(--turquoise-200);
+  background: var(--turquoise-50);
+  color: #046b5a;
+}
+
+.form-status[data-type="info"] {
+  border-color: var(--cyan-100);
+  background: var(--cyan-50);
+  color: #075e7a;
 }
 
 .form-status:focus {
@@ -676,28 +763,29 @@ a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2.55rem;
-  padding: 0.45rem 1.05rem;
+  min-height: 2.6rem;
+  padding: 0.45rem 1.1rem;
   border: 1px solid var(--border-strong);
   border-radius: 999px;
   background: #ffffff;
   color: var(--ink);
   font-size: 0.84rem;
-  font-weight: 600;
+  font-weight: 700;
   text-decoration: none;
+  cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease,
     color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .secondary-button:hover {
-  border-color: var(--green-300);
-  background: var(--green-50);
-  color: var(--green-800);
+  border-color: var(--sky);
+  background: var(--cyan-50);
+  color: var(--ocean);
 }
 
 .secondary-button:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 4px rgba(35, 153, 106, 0.16);
+  box-shadow: 0 0 0 4px rgba(4, 199, 233, 0.2);
 }
 
 /* Responsive ------------------------------------------------------------- */
@@ -771,7 +859,9 @@ a {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .submit-button {
+  .submit-button,
+  .secondary-button,
+  .password-toggle {
     transition: none;
   }
 

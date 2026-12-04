@@ -38,6 +38,9 @@ offline.
   unavailable; expense creation never depends on AI.
 - MySQL is the source of truth; refreshing the browser or signing in again
   reloads expenses, the premium headline, and leaderboard access.
+- Ocean/turquoise redesign across the login, signup, and dashboard screens:
+  gradient navbar, summary stat cards (total, transactions, average, top
+  category), premium banner, edit dialog, and mobile card layout.
 - Responsive dashboard for mobile, tablet, and desktop.
 - Automated backend, multi-user security, payment, and frontend source tests.
 
@@ -45,6 +48,36 @@ Detailed theory answers are in
 [`docs/user-authentication.md`](docs/user-authentication.md). Payment design,
 schema, API, sandbox setup, and limitations are in
 [`docs/payment-integration.md`](docs/payment-integration.md).
+
+## UI design system
+
+The interface uses a single ocean/turquoise palette defined as CSS custom
+properties in `public/css/signup.css` and consumed by `public/css/expense.css`
+and `public/css/login.css`:
+
+| Token | Hex | Use |
+| --- | --- | --- |
+| Turquoise | `#02EAC0` | Highlights, AI badges, success accents |
+| Ocean Blue | `#007DE9` | Primary actions, links, category accents |
+| Cyan | `#04C7E9` | Focus rings, progress bars, AI processing |
+| Emerald Green | `#01EB71` | Online status, current-user leaderboard row |
+| Royal Blue | `#0034EB` | Gradient start, headings, premium CTA |
+| Sky Cyan | `#4FD3ED` | Hover borders, secondary gradients |
+
+- The navbar uses a royal-blue-to-cyan gradient; cards sit on a clean
+  white/light-blue canvas with radial gradient accents.
+- The dashboard shows four summary cards. Average and top-category values are
+  calculated in the browser from the already-loaded expense list; totals remain
+  authoritative from MySQL/API responses.
+- The add form is reused as the edit dialog: `setEditMode()` toggles
+  `body.is-editing-expense`, a backdrop, a close button, Escape handling, and a
+  fixed-position panel without duplicating form IDs.
+- The leaderboard renders rank badges, avatars, accessible progress bars, and a
+  highlighted current-user row while reading the same single `users` query.
+- Breakpoints at 1120 px, 960 px, and 640 px convert the dashboard to one
+  column; below 640 px expense rows become labelled cards and the leaderboard
+  becomes a compact list. Focus-visible states and reduced-motion handling are
+  included.
 
 ## Technology stack
 
@@ -940,6 +973,42 @@ Paid electricity bill.    -> Utilities     (AI Suggested)
 Demo screenshots were captured to the operating-system temporary directory under
 `opencode/expense-ai-demo`; none are committed.
 
+### Focused UI redesign tests (requires MySQL, Ollama and Chrome/Edge)
+
+```bash
+node --test tests/ui-redesign-focused.test.js
+```
+
+This file contains exactly five browser-driven tests:
+
+1. Redesigned login, signup, and dashboard render with the palette tokens, a
+   two-column auth layout, four summary cards, a gradient navbar, and no
+   horizontal overflow.
+2. Add, edit, and delete work through the redesigned form, including the edit
+   dialog, average/top-category cards, and the empty state.
+3. The premium banner, persistent premium badge, and leaderboard rank badges and
+   progress bars render against the optimized single-query leaderboard endpoint.
+4. Real local Ollama categorization and Smart Add work in the redesigned UI.
+5. AI insights render deterministic metrics, a simulated provider failure falls
+   back gracefully, and the 390 px mobile layout stacks cards without overflow.
+
+Actual result on 2026-12-04:
+
+```text
+tests 5
+suites 0
+pass 5
+fail 0
+duration_ms ~22426
+```
+
+The same run observed a real `qwen3.5:4b` suggestion for
+`Lunch at Domino's` (`Food`, **AI Suggested**, ~11.2 s), Smart Add filling
+`350 / Lunch at Domino's / Food`, the edit dialog saving `₹425.00`, insights
+metrics (`Total ₹425.00`, `Transactions 1`), and a 390 px layout with no
+horizontal overflow. The live application was restarted on `localhost:3000`
+and re-verified separately with zero browser console errors.
+
 ### Full suite (requires MySQL credentials in `.env`)
 
 ```bash
@@ -993,11 +1062,12 @@ for separate real Sandbox testing steps.
 
 ### Screenshots
 
-The focused browser test captures a real headless Chrome/Edge screenshot of the
-dashboard after the AI suggestion, manual override, Smart Add, and save flow.
-The PNG is written to the operating-system temporary directory during the test
-run and is not committed. The source repository does not contain fabricated or
-placeholder screenshots.
+The focused browser test captures real headless Chrome/Edge screenshots of the
+redesigned signup, login, dashboard, Smart Add, edit dialog, insights, mobile
+layout, and premium leaderboard. The PNGs are written to the operating-system
+temporary directory (`opencode/expense-ui-redesign` and
+`opencode/expense-ui-redesign-live`) during the run and are not committed. The
+source repository does not contain fabricated or placeholder screenshots.
 
 ### Videos
 

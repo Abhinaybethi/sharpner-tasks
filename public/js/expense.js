@@ -66,6 +66,12 @@ const premiumPriceEl = byId("premium-price");
 const premiumBadge = byId("premium-badge");
 const premiumHeadline = byId("premium-headline");
 const premiumStatus = byId("premium-status");
+const premiumBanner = byId("premium-banner");
+const averageAmountEl = byId("average-amount");
+const topCategoryEl = byId("top-category");
+const topCategoryMetaEl = byId("top-category-meta");
+const editModalBackdrop = byId("edit-modal-backdrop");
+const editModalClose = byId("edit-modal-close");
 const leaderboardButton = byId("leaderboard-button");
 const leaderboardPanel = byId("leaderboard-panel");
 const leaderboardTable = byId("leaderboard-table");
@@ -83,6 +89,7 @@ const generateInsightsButton = byId("generate-insights-button");
 const insightsMetrics = byId("insights-metrics");
 const insightsSummary = byId("insights-summary");
 const insightsSuggestions = byId("insights-suggestions");
+const insightsSource = byId("insights-source");
 
 // Editing state. `null` means the form is in add mode.
 let editingExpenseId = null;
@@ -156,8 +163,22 @@ function setFormBusy(isBusy) {
 }
 
 function setEditMode(isEditing) {
-  editingExpenseId = isEditing ? editingExpenseId : null;
+  if (!isEditing) {
+    editingExpenseId = null;
+  }
   form.classList.toggle("is-editing", isEditing);
+
+  // The same form is reused as an accessible modal. The body class lets CSS
+  // promote the panel to a centred dialog without duplicating form IDs.
+  if (typeof document !== "undefined" && document.body && document.body.classList) {
+    document.body.classList.toggle("is-editing-expense", Boolean(isEditing));
+  }
+  if (editModalBackdrop) {
+    editModalBackdrop.hidden = !isEditing;
+  }
+  if (editModalClose) {
+    editModalClose.hidden = !isEditing;
+  }
 
   if (expenseFormTitle) {
     expenseFormTitle.textContent = isEditing ? "Edit expense" : "Add an expense";
@@ -511,6 +532,13 @@ function renderInsights(data) {
     : "There is not enough data to generate insights yet.";
   insightsSummary.dataset.source = data && data.source === "fallback" ? "fallback" : "ai";
 
+  if (insightsSource) {
+    const isFallback = data && data.source === "fallback";
+    insightsSource.hidden = !data;
+    insightsSource.dataset.source = isFallback ? "fallback" : "ai";
+    insightsSource.textContent = isFallback ? "Fallback explanation" : "Local AI";
+  }
+
   if (insightsSuggestions) {
     insightsSuggestions.replaceChildren();
     const suggestions = Array.isArray(data && data.suggestions) ? data.suggestions : [];
@@ -525,7 +553,12 @@ function renderInsights(data) {
 
 async function handleGenerateInsights() {
   if (!generateInsightsButton) return;
+
+  const idleLabel = generateInsightsButton.textContent;
   generateInsightsButton.disabled = true;
+  generateInsightsButton.classList.add("is-loading");
+  generateInsightsButton.setAttribute("aria-busy", "true");
+  generateInsightsButton.textContent = "Thinking…";
   if (insightsSummary) insightsSummary.textContent = "Calculating your metrics and generating insights…";
 
   try {
@@ -544,6 +577,9 @@ async function handleGenerateInsights() {
     if (insightsSummary) insightsSummary.textContent = "Unable to reach the AI service. Your expenses are still safe.";
   } finally {
     generateInsightsButton.disabled = false;
+    generateInsightsButton.classList.remove("is-loading");
+    generateInsightsButton.removeAttribute("aria-busy");
+    generateInsightsButton.textContent = idleLabel;
   }
 }
 
@@ -636,6 +672,11 @@ function renderPremiumState(data) {
     premiumBadge.hidden = !isPremium;
   }
 
+  if (premiumBanner) {
+    premiumBanner.hidden = false;
+    premiumBanner.classList.toggle("is-premium", isPremium);
+  }
+
   if (premiumButton) {
     premiumButton.hidden = !canPurchase;
     premiumButton.disabled = false;
@@ -721,19 +762,25 @@ function renderExpense(expense) {
 
   const amountCell = document.createElement("td");
   amountCell.className = "amount";
+  amountCell.dataset.label = "Amount";
   amountCell.textContent = formatCurrencyFromPaise(toPaise(expense.amount));
 
   const descCell = document.createElement("td");
+  descCell.dataset.label = "Description";
   descCell.textContent = expense.description;
 
   const catCell = document.createElement("td");
+  catCell.className = "category-cell";
+  catCell.dataset.label = "Category";
   catCell.textContent = expense.category;
 
   const dateCell = document.createElement("td");
+  dateCell.dataset.label = "Date";
   dateCell.textContent = formatDate(expense.date);
 
   const actionsCell = document.createElement("td");
   actionsCell.className = "actions-cell";
+  actionsCell.dataset.label = "Actions";
 
   const actionButtons = document.createElement("div");
   actionButtons.className = "action-buttons";
@@ -767,9 +814,46 @@ function updateSummary(currentExpenses) {
     (sum, expense) => sum + toPaise(expense.amount),
     0
   );
+  const count = currentExpenses.length;
 
   totalAmountEl.textContent = formatCurrencyFromPaise(totalPaise);
-  transactionCountEl.textContent = String(currentExpenses.length);
+  transactionCountEl.textContent = String(count);
+
+  if (averageAmountEl) {
+    averageAmountEl.textContent = formatCurrencyFromPaise(
+      count === 0 ? 0 : Math.round(totalPaise / count)
+    );
+  }
+
+  if (topCategoryEl) {
+    const categoryTotals = new Map();
+    for (const expense of currentExpenses) {
+      const category =
+        typeof expense.category === "string" && expense.category.trim()
+          ? expense.category
+          : "Other";
+      const entry = categoryTotals.get(category) || { paise: 0, count: 0 };
+      entry.paise += toPaise(expense.amount);
+      entry.count += 1;
+      categoryTotals.set(category, entry);
+    }
+
+    let top = null;
+    for (const [category, entry] of categoryTotals) {
+      if (!top || entry.paise > top.paise) {
+        top = { category, ...entry };
+      }
+    }
+
+    topCategoryEl.textContent = top ? top.category : "—";
+    if (topCategoryMetaEl) {
+      topCategoryMetaEl.textContent = top
+        ? `${formatCurrencyFromPaise(top.paise)} across ${top.count} ${
+            top.count === 1 ? "expense" : "expenses"
+          }`
+        : "Add expenses to reveal your biggest category";
+    }
+  }
 }
 
 function renderExpenseTable(currentExpenses) {
@@ -876,6 +960,17 @@ async function fetchPremiumStatus() {
   }
 }
 
+function leaderboardInitials(name) {
+  const parts = String(name || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 function renderLeaderboard(entries) {
   if (!leaderboardBody) return;
 
@@ -895,8 +990,16 @@ function renderLeaderboard(entries) {
     return;
   }
 
+  const maxTotal = rows.reduce(
+    (maximum, entry) => Math.max(maximum, Number(entry.totalAmount) || 0),
+    0
+  );
+  const medals = ["🥇", "🥈", "🥉"];
+
   rows.forEach((entry) => {
     const row = document.createElement("tr");
+    row.className = "leaderboard-row";
+
     const isCurrentUser =
       currentUserId !== null && Number(entry.userId) === currentUserId;
 
@@ -904,14 +1007,65 @@ function renderLeaderboard(entries) {
       row.classList.add("is-current-user");
     }
 
+    const rank = Number(entry.rank) || 1;
     const rankCell = document.createElement("td");
-    rankCell.textContent = String(entry.rank);
+    rankCell.className = "leaderboard-rank";
+
+    const rankBadge = document.createElement("span");
+    rankBadge.className = `rank-badge rank-${Math.min(Math.max(rank, 1), 4)}`;
+    rankBadge.textContent =
+      rank <= 3 ? `${medals[rank - 1]} ${rank}` : String(rank);
+    rankCell.appendChild(rankBadge);
+
+    const totalAmount = Number(entry.totalAmount) || 0;
+    const percent =
+      maxTotal > 0 ? Math.max(4, Math.round((totalAmount / maxTotal) * 100)) : 0;
 
     const nameCell = document.createElement("td");
-    nameCell.textContent = entry.name;
+    nameCell.className = "leaderboard-user";
+
+    const userWrap = document.createElement("div");
+    userWrap.className = "leaderboard-user__wrap";
+
+    const avatar = document.createElement("span");
+    avatar.className = "leaderboard-avatar";
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.textContent = leaderboardInitials(entry.name);
+
+    const userInfo = document.createElement("div");
+    userInfo.className = "leaderboard-user__info";
+
+    const name = document.createElement("span");
+    name.className = "leaderboard-name";
+    name.textContent = isCurrentUser
+      ? `${entry.name} (you)`
+      : String(entry.name || "");
+
+    const progress = document.createElement("span");
+    progress.className = "leaderboard-progress";
+    progress.setAttribute("role", "progressbar");
+    progress.setAttribute("aria-label", `${entry.name} spending share`);
+    progress.setAttribute("aria-valuemin", "0");
+    progress.setAttribute("aria-valuemax", String(maxTotal));
+    progress.setAttribute("aria-valuenow", String(totalAmount));
+
+    const bar = document.createElement("span");
+    bar.className = "leaderboard-progress__bar";
+    bar.dataset.percent = String(percent);
+    if (bar.style) {
+      bar.style.width = `${percent}%`;
+    } else {
+      bar.setAttribute("style", `width:${percent}%`);
+    }
+    progress.appendChild(bar);
+
+    userInfo.append(name, progress);
+    userWrap.append(avatar, userInfo);
+    nameCell.appendChild(userWrap);
 
     const totalCell = document.createElement("td");
-    totalCell.textContent = formatCurrencyFromPaise(toPaise(entry.totalAmount));
+    totalCell.className = "leaderboard-total";
+    totalCell.textContent = formatCurrencyFromPaise(toPaise(totalAmount));
 
     row.append(rankCell, nameCell, totalCell);
     leaderboardBody.appendChild(row);
@@ -1472,6 +1626,20 @@ async function initializeExpensePage() {
   if (cancelEditButton) {
     cancelEditButton.addEventListener("click", handleCancelEdit);
   }
+
+  if (editModalClose) {
+    editModalClose.addEventListener("click", handleCancelEdit);
+  }
+
+  if (editModalBackdrop) {
+    editModalBackdrop.addEventListener("click", handleCancelEdit);
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && editingExpenseId !== null) {
+      handleCancelEdit();
+    }
+  });
 
   logoutButton.addEventListener("click", handleLogout);
 
