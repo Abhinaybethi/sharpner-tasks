@@ -14,6 +14,12 @@ const PREMIUM_ORDERS_ENDPOINT = "/api/premium/orders";
 const PREMIUM_VERIFY_ENDPOINT = (orderId) =>
   `/api/premium/orders/${encodeURIComponent(orderId)}/verify`;
 const PREMIUM_LEADERBOARD_ENDPOINT = "/api/premium/leaderboard";
+const AI_CATEGORIZE_ENDPOINT = "/ai/categorize";
+const AI_PARSE_ENDPOINT = "/ai/parse-expense";
+const AI_INSIGHTS_ENDPOINT = "/ai/insights";
+const AI_STATUS_ENDPOINT = "/ai/status";
+const AI_SUGGESTION_DELAY_MS = 600;
+const AI_SUGGESTION_CACHE_MAX = 60;
 const CASHFREE_JS_SDK_URL = "https://sdk.cashfree.com/js/v3/cashfree.js";
 
 const ALLOWED_CATEGORIES = [
@@ -66,10 +72,31 @@ const leaderboardTable = byId("leaderboard-table");
 const leaderboardBody = byId("leaderboard-body");
 const leaderboardEmpty = byId("leaderboard-empty");
 const leaderboardStatus = byId("leaderboard-status");
+const aiProviderStatus = byId("ai-provider-status");
+const aiProviderStatusText = byId("ai-provider-status-text");
+const aiSuggestedBadge = byId("ai-suggested-badge");
+const aiAnalyzing = byId("ai-analyzing");
+const smartExpenseInput = byId("smart-expense-input");
+const smartAddButton = byId("smart-add-button");
+const smartAddStatus = byId("smart-add-status");
+const generateInsightsButton = byId("generate-insights-button");
+const insightsMetrics = byId("insights-metrics");
+const insightsSummary = byId("insights-summary");
+const insightsSuggestions = byId("insights-suggestions");
 
 // Editing state. `null` means the form is in add mode.
 let editingExpenseId = null;
 let currentUserId = null;
+
+// AI state. The cache is bounded and the request generation counter prevents
+// stale responses from overwriting a newer description or manual choice.
+const aiSuggestionCache = new Map();
+let aiDebounceTimer = null;
+let aiRequestGeneration = 0;
+let activeAiRequest = null;
+let manualCategorySelected = false;
+let lastAiSuggestionSource = null;
+let aiProviderReady = false;
 
 function setFieldError(fieldName, message) {
   const map = {
@@ -176,6 +203,385 @@ function setLeaderboardStatus(message, type) {
   leaderboardStatus.textContent = message;
   leaderboardStatus.dataset.type = type || "info";
   leaderboardStatus.hidden = false;
+}
+
+/* AI helpers ------------------------------------------------------------- */
+
+function normalizeAiDescription(description) {
+  return String(description || "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function aiCacheSet(key, value) {
+  if (!key) return;
+  if (aiSuggestionCache.has(key)) aiSuggestionCache.delete(key);
+  aiSuggestionCache.set(key, value);
+  while (aiSuggestionCache.size > AI_SUGGESTION_CACHE_MAX) {
+    aiSuggestionCache.delete(aiSuggestionCache.keys().next().value);
+  }
+}
+
+function aiCacheGet(key) {
+  if (!key || !aiSuggestionCache.has(key)) return null;
+  const value = aiSuggestionCache.get(key);
+  aiSuggestionCache.delete(key);
+  aiSuggestionCache.set(key, value);
+  return value;
+}
+
+function setAiAnalyzing(isAnalyzing) {
+  if (aiAnalyzing) aiAnalyzing.hidden = !isAnalyzing;
+}
+
+function setAiSuggestedBadge(source) {
+  lastAiSuggestionSource = source || null;
+  if (!aiSuggestedBadge) return;
+  aiSuggestedBadge.hidden = !source;
+  aiSuggestedBadge.textContent = source === "ai" ? "AI Suggested" : "Fallback suggestion";
+  aiSuggestedBadge.dataset.source = source || "";
+}
+
+function resetAiSuggestionState({ keepCache = true } = {}) {
+  if (aiDebounceTimer) {
+    clearTimeout(aiDebounceTimer);
+    aiDebounceTimer = null;
+  }
+  aiRequestGeneration += 1;
+  if (activeAiRequest && activeAiRequest.controller) {
+    activeAiRequest.controller.abort();
+  }
+  activeAiRequest = null;
+  manualCategorySelected = false;
+  setAiAnalyzing(false);
+  setAiSuggestedBadge(null);
+  if (!keepCache) aiSuggestionCache.clear();
+}
+
+function applyAiCategorySuggestion(result) {
+  if (!result || !ALLOWED_CATEGORIES.includes(result.category)) return false;
+  if (manualCategorySelected) return false;
+  categorySelect.value = result.category;
+  setAiSuggestedBadge(result.source === "ai" ? "ai" : "fallback");
+  return true;
+}
+
+async function aiFetchJson(url, options = {}) {
+  const send = () =>
+    fetch(url, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
+        ...(options.headers || {}),
+      },
+    });
+
+  let response = await send();
+  if (response.status === 403) {
+    await fetchCsrfToken();
+    response = await send();
+  }
+  return response;
+}
+
+async function requestAiCategorySuggestion(description, { force = false } = {}) {
+  const cleanDescription = String(description || "").trim();
+  if (!cleanDescription || manualCategorySelected || editingExpenseId !== null) {
+    return null;
+  }
+
+  const cacheKey = normalizeAiDescription(cleanDescription);
+  const cached = force ? null : aiCacheGet(cacheKey);
+  if (cached) {
+    applyAiCategorySuggestion(cached);
+    setAiAnalyzing(false);
+    return cached;
+  }
+
+  if (aiDebounceTimer) {
+    clearTimeout(aiDebounceTimer);
+    aiDebounceTimer = null;
+  }
+
+  const generation = ++aiRequestGeneration;
+  if (activeAiRequest && activeAiRequest.controller) {
+    activeAiRequest.controller.abort();
+  }
+
+  const controller = new AbortController();
+  const request = (async () => {
+    setAiAnalyzing(true);
+    try {
+      const response = await aiFetchJson(AI_CATEGORIZE_ENDPOINT, {
+        method: "POST",
+        body: JSON.stringify({ description: cleanDescription }),
+        signal: controller.signal,
+      });
+
+      if (generation !== aiRequestGeneration || manualCategorySelected) return null;
+      if (response.status === 401) {
+        handleSessionExpired();
+        return null;
+      }
+      if (!response.ok) return null;
+
+      const data = await response.json().catch(() => null);
+      if (!data || !ALLOWED_CATEGORIES.includes(data.category)) return null;
+
+      aiCacheSet(cacheKey, { category: data.category, source: data.source || "fallback" });
+      if (generation !== aiRequestGeneration || manualCategorySelected) return null;
+      applyAiCategorySuggestion(data);
+      return data;
+    } catch (error) {
+      if (error && error.name === "AbortError") return null;
+      return null;
+    } finally {
+      if (generation === aiRequestGeneration) {
+        setAiAnalyzing(false);
+        activeAiRequest = null;
+      }
+    }
+  })();
+
+  activeAiRequest = { controller, promise: request, key: cacheKey, generation };
+  return request;
+}
+
+function scheduleAiCategorySuggestion() {
+  if (editingExpenseId !== null) return;
+
+  const description = descriptionInput.value.trim();
+  if (!description) {
+    if (aiDebounceTimer) clearTimeout(aiDebounceTimer);
+    aiDebounceTimer = null;
+    aiRequestGeneration += 1;
+    if (activeAiRequest && activeAiRequest.controller) activeAiRequest.controller.abort();
+    activeAiRequest = null;
+    setAiAnalyzing(false);
+    setAiSuggestedBadge(null);
+    return;
+  }
+
+  if (manualCategorySelected) return;
+
+  // A new keystroke invalidates any request that is still in flight.
+  aiRequestGeneration += 1;
+  if (activeAiRequest && activeAiRequest.controller) {
+    activeAiRequest.controller.abort();
+  }
+  activeAiRequest = null;
+
+  setAiAnalyzing(true);
+  if (aiDebounceTimer) clearTimeout(aiDebounceTimer);
+  aiDebounceTimer = setTimeout(() => {
+    aiDebounceTimer = null;
+    requestAiCategorySuggestion(description);
+  }, AI_SUGGESTION_DELAY_MS);
+}
+
+async function ensureAiSuggestionBeforeSubmit() {
+  if (editingExpenseId !== null || manualCategorySelected) return;
+  const description = descriptionInput.value.trim();
+  if (!description) return;
+
+  const cacheKey = normalizeAiDescription(description);
+  const cached = aiCacheGet(cacheKey);
+  if (cached) {
+    applyAiCategorySuggestion(cached);
+    return;
+  }
+
+  if (activeAiRequest && activeAiRequest.key === cacheKey) {
+    await activeAiRequest.promise;
+    return;
+  }
+
+  await requestAiCategorySuggestion(description, { force: true });
+}
+
+function setSmartAddStatus(message, type) {
+  if (!smartAddStatus) return;
+  smartAddStatus.textContent = message || "";
+  if (type) smartAddStatus.dataset.type = type;
+  else delete smartAddStatus.dataset.type;
+}
+
+async function handleSmartAddExpense() {
+  if (!smartExpenseInput || !smartAddButton) return;
+  const text = smartExpenseInput.value.trim();
+  if (!text) {
+    setSmartAddStatus("Describe an expense first, for example: Spent 350 rupees on lunch.", "error");
+    smartExpenseInput.focus();
+    return;
+  }
+
+  smartAddButton.disabled = true;
+  setSmartAddStatus("AI is reading your expense…", "info");
+
+  try {
+    const response = await aiFetchJson(AI_PARSE_ENDPOINT, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    });
+
+    if (response.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      setSmartAddStatus(data.message || "Unable to read that expense. Please fill the form manually.", "error");
+      return;
+    }
+
+    const description = typeof data.description === "string" ? data.description.trim() : text;
+    if (description) descriptionInput.value = description.slice(0, 255);
+
+    if (data.amount !== null && data.amount !== undefined && data.amount !== "") {
+      amountInput.value = String(data.amount);
+    } else {
+      amountInput.value = "";
+    }
+
+    if (ALLOWED_CATEGORIES.includes(data.category)) {
+      categorySelect.value = data.category;
+      setAiSuggestedBadge(data.source === "ai" ? "ai" : "fallback");
+    }
+
+    manualCategorySelected = false;
+    clearFieldErrors();
+
+    if (data.amountMissing || data.amount === null || data.amount === undefined || data.amount === "") {
+      setSmartAddStatus("Amount was not found. Enter or confirm it, then click Add Expense.", "error");
+      amountInput.focus();
+    } else {
+      const sourceLabel = data.source === "ai" ? "AI" : "Fallback";
+      setSmartAddStatus(`${sourceLabel} filled the form. Review it and click Add Expense.`, "success");
+      amountInput.focus();
+    }
+  } catch {
+    setSmartAddStatus("Unable to reach the AI service. Please fill the form manually.", "error");
+  } finally {
+    smartAddButton.disabled = false;
+  }
+}
+
+function formatInr(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? `₹${amount.toFixed(2)}` : "₹0.00";
+}
+
+function renderInsights(data) {
+  if (!insightsSummary) return;
+  const metrics = data && data.metrics ? data.metrics : {};
+
+  if (insightsMetrics) {
+    insightsMetrics.replaceChildren();
+    if (metrics.transactionCount > 0) {
+      const cards = [
+        ["Total", formatInr(metrics.totalExpenses)],
+        ["Transactions", String(metrics.transactionCount)],
+        ["This month", formatInr(metrics.currentMonthExpenses)],
+        ["Previous month", formatInr(metrics.previousMonthExpenses)],
+        ["Top category", metrics.highestCategory ? `${metrics.highestCategory.category} (${formatInr(metrics.highestCategory.amount)})` : "—"],
+      ];
+      if (metrics.percentageChange !== null && metrics.percentageChange !== undefined) {
+        cards.push(["Month change", `${metrics.percentageChange > 0 ? "+" : ""}${metrics.percentageChange}%`]);
+      }
+      for (const [label, value] of cards) {
+        const card = document.createElement("div");
+        card.className = "insight-metric";
+        const labelEl = document.createElement("p");
+        labelEl.className = "insight-metric__label";
+        labelEl.textContent = label;
+        const valueEl = document.createElement("p");
+        valueEl.className = "insight-metric__value";
+        valueEl.textContent = value;
+        card.append(labelEl, valueEl);
+        insightsMetrics.appendChild(card);
+      }
+      insightsMetrics.hidden = false;
+    } else {
+      insightsMetrics.hidden = true;
+    }
+  }
+
+  insightsSummary.textContent = data && data.summary
+    ? data.summary
+    : "There is not enough data to generate insights yet.";
+  insightsSummary.dataset.source = data && data.source === "fallback" ? "fallback" : "ai";
+
+  if (insightsSuggestions) {
+    insightsSuggestions.replaceChildren();
+    const suggestions = Array.isArray(data && data.suggestions) ? data.suggestions : [];
+    for (const suggestion of suggestions.slice(0, 3)) {
+      const item = document.createElement("li");
+      item.textContent = suggestion;
+      insightsSuggestions.appendChild(item);
+    }
+    insightsSuggestions.hidden = suggestions.length === 0;
+  }
+}
+
+async function handleGenerateInsights() {
+  if (!generateInsightsButton) return;
+  generateInsightsButton.disabled = true;
+  if (insightsSummary) insightsSummary.textContent = "Calculating your metrics and generating insights…";
+
+  try {
+    const response = await aiFetchJson(AI_INSIGHTS_ENDPOINT, { method: "GET" });
+    if (response.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (insightsSummary) insightsSummary.textContent = data.message || "Unable to generate insights right now.";
+      return;
+    }
+    renderInsights(data);
+  } catch {
+    if (insightsSummary) insightsSummary.textContent = "Unable to reach the AI service. Your expenses are still safe.";
+  } finally {
+    generateInsightsButton.disabled = false;
+  }
+}
+
+function renderAiProviderStatus(status) {
+  if (!aiProviderStatus || !aiProviderStatusText) return;
+  const available = Boolean(status && status.available);
+  aiProviderReady = available;
+
+  if (!status || status.enabled === false) {
+    aiProviderStatus.dataset.state = "fallback";
+    aiProviderStatusText.textContent = "AI disabled · fallback ready";
+    return;
+  }
+  if (available) {
+    aiProviderStatus.dataset.state = "online";
+    aiProviderStatusText.textContent = `Ollama AI ready${status.model ? ` · ${status.model}` : ""}`;
+    return;
+  }
+  aiProviderStatus.dataset.state = "fallback";
+  aiProviderStatusText.textContent = "Fallback mode · Ollama offline";
+}
+
+async function fetchAiProviderStatus() {
+  if (!aiProviderStatus) return;
+  try {
+    const response = await fetch(AI_STATUS_ENDPOINT, {
+      method: "GET",
+      headers: { "Content-Type": "application/json" },
+    });
+    if (response.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+    const data = await response.json().catch(() => null);
+    renderAiProviderStatus(data);
+  } catch {
+    renderAiProviderStatus({ enabled: true, available: false });
+  }
 }
 
 function setPremiumHeadline(isPremium) {
@@ -721,6 +1127,10 @@ async function handleAddExpense(event) {
     return;
   }
 
+  // If the user submits before the 600 ms debounce fires, await the same
+  // suggestion instead of saving with an empty category.
+  await ensureAiSuggestionBeforeSubmit();
+
   const amount = amountInput.value.trim();
   const description = descriptionInput.value.trim();
   const category = categorySelect.value;
@@ -794,6 +1204,11 @@ async function handleAddExpense(event) {
     // Preserve existing rows; display the confirmed expense immediately.
     renderExpenseTable([data.expense, ...expenses]);
     form.reset();
+    resetAiSuggestionState();
+    if (insightsSummary) {
+      insightsSummary.textContent = "Expenses changed. Click Generate Insights to refresh.";
+      insightsSummary.dataset.source = "";
+    }
     setStatus("Expense added successfully.", "success");
   } catch {
     setStatus("Unable to reach the server. Please try again.", "error");
@@ -837,6 +1252,10 @@ async function handleDeleteExpense(expenseId) {
 
     // Update the table only after the backend confirms deletion.
     renderExpenseTable(expenses.filter((expense) => expense.id !== expenseId));
+    if (insightsSummary) {
+      insightsSummary.textContent = "Expenses changed. Click Generate Insights to refresh.";
+      insightsSummary.dataset.source = "";
+    }
     setStatus("Expense deleted successfully.", "success");
   } catch {
     setStatus("Unable to reach the server. Please try again.", "error");
@@ -862,6 +1281,7 @@ async function handleEditExpense(expenseId) {
 
   clearFieldErrors();
   setStatus("");
+  resetAiSuggestionState();
   setEditMode(true);
 
   if (typeof form.scrollIntoView === "function") {
@@ -875,6 +1295,7 @@ function handleCancelEdit() {
   form.reset();
   clearFieldErrors();
   setEditMode(false);
+  resetAiSuggestionState();
   setStatus("Edit cancelled.", "info");
 }
 
@@ -967,6 +1388,11 @@ async function handleSaveEdit(event) {
     form.reset();
     clearFieldErrors();
     setEditMode(false);
+    resetAiSuggestionState();
+    if (insightsSummary) {
+      insightsSummary.textContent = "Expenses changed. Click Generate Insights to refresh.";
+      insightsSummary.dataset.source = "";
+    }
     setStatus("Expense updated successfully.", "success");
   } catch {
     setStatus("Unable to reach the server. Please try again.", "error");
@@ -1008,6 +1434,41 @@ async function initializeExpensePage() {
     }
   });
 
+  if (descriptionInput) {
+    descriptionInput.addEventListener("input", scheduleAiCategorySuggestion);
+  }
+
+  if (categorySelect) {
+    categorySelect.addEventListener("change", () => {
+      // A real user change wins over any in-flight AI response.
+      manualCategorySelected = true;
+      aiRequestGeneration += 1;
+      if (activeAiRequest && activeAiRequest.controller) {
+        activeAiRequest.controller.abort();
+      }
+      activeAiRequest = null;
+      setAiAnalyzing(false);
+      setAiSuggestedBadge(null);
+    });
+  }
+
+  if (smartAddButton) {
+    smartAddButton.addEventListener("click", handleSmartAddExpense);
+  }
+
+  if (smartExpenseInput) {
+    smartExpenseInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        handleSmartAddExpense();
+      }
+    });
+  }
+
+  if (generateInsightsButton) {
+    generateInsightsButton.addEventListener("click", handleGenerateInsights);
+  }
+
   if (cancelEditButton) {
     cancelEditButton.addEventListener("click", handleCancelEdit);
   }
@@ -1025,6 +1486,7 @@ async function initializeExpensePage() {
   await fetchCsrfToken();
   await fetchCurrentUser();
   await fetchPremiumStatus();
+  await fetchAiProviderStatus();
   await loadExpenses();
 }
 

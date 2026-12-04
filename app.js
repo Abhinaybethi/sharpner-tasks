@@ -8,6 +8,7 @@ const cookieParser = require("cookie-parser");
 const userRoutes = require("./routes/user");
 const expenseRoutes = require("./routes/expense");
 const premiumRoutes = require("./routes/premium");
+const aiRoutes = require("./routes/ai");
 const { validateAuthConfig } = require("./config/auth");
 const { validatePaymentConfig } = require("./config/payments");
 const { authenticate } = require("./middleware/authenticate");
@@ -76,6 +77,10 @@ app.use("/expense", expenseRoutes);
 // Premium status/order routes authenticate inside the router. The Cashfree
 // webhook is signature-verified and intentionally does not require JWT/CSRF.
 app.use("/api/premium", premiumRoutes);
+
+// Authenticated AI endpoints. AI failures are handled inside the router and
+// never change the existing expense or premium behaviour.
+app.use("/ai", aiRoutes);
 
 app.use(express.static(publicDirectory));
 

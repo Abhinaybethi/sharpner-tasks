@@ -25,4 +25,19 @@ const authLimiter = rateLimit({
   },
 });
 
-module.exports = { authLimiter };
+// Dedicated limiter for AI endpoints. These calls may trigger local model
+// inference, so they are capped independently from authentication traffic.
+const aiLimiter = rateLimit({
+  windowMs: positiveIntegerFromEnv(
+    "AI_RATE_LIMIT_WINDOW_MS",
+    DEFAULT_WINDOW_MS
+  ),
+  max: positiveIntegerFromEnv("AI_RATE_LIMIT_MAX", 30),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many AI requests. Please try again later.",
+  },
+});
+
+module.exports = { authLimiter, aiLimiter };

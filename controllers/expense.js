@@ -2,23 +2,17 @@
 
 const { sequelize } = require("../config/database");
 const Expense = require("../models/expense");
+const { invalidateInsightsForUser } = require("../services/ai/aiService");
+const {
+  ALLOWED_CATEGORIES: ALLOWED_CATEGORY_LIST,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_AMOUNT,
+  validateAmount,
+  validateDescription,
+  validateCategory,
+} = require("../utils/expenseValidation");
 
-const ALLOWED_CATEGORIES = new Set([
-  "Food",
-  "Petrol",
-  "Salary",
-  "Shopping",
-  "Travel",
-  "Utilities",
-  "Entertainment",
-  "Healthcare",
-  "Education",
-  "Rent",
-  "Other",
-]);
-
-const MAX_DESCRIPTION_LENGTH = 255;
-const MAX_AMOUNT = 9999999999.99; // DECIMAL(12,2)
+const ALLOWED_CATEGORIES = new Set(ALLOWED_CATEGORY_LIST);
 const TOTAL_EXPENSE_TYPE = "DECIMAL(18,2)";
 
 /**
@@ -104,61 +98,6 @@ function toPublicExpense(expense) {
   };
 }
 
-function validateAmount(amount) {
-  if (amount === undefined || amount === null || amount === "") {
-    return "Amount is required.";
-  }
-
-  if (typeof amount !== "string" && typeof amount !== "number") {
-    return "Amount must be a positive number with up to two decimal places.";
-  }
-
-  const amountStr = String(amount).trim();
-
-  // Rejects zero, negatives, scientific notation and >2 decimal places.
-  if (!/^\d+(\.\d{1,2})?$/.test(amountStr)) {
-    return "Amount must be a positive number with up to two decimal places.";
-  }
-
-  const amountNum = Number(amountStr);
-  if (!Number.isFinite(amountNum) || amountNum <= 0) {
-    return "Amount must be greater than zero.";
-  }
-  if (amountNum > MAX_AMOUNT) {
-    return "Amount is too large.";
-  }
-
-  return "";
-}
-
-function validateDescription(description) {
-  if (typeof description !== "string") {
-    return "Description is required.";
-  }
-
-  const trimmed = description.trim();
-  if (!trimmed) {
-    return "Description is required.";
-  }
-  if (trimmed.length > MAX_DESCRIPTION_LENGTH) {
-    return `Description must be at most ${MAX_DESCRIPTION_LENGTH} characters.`;
-  }
-
-  return "";
-}
-
-function validateCategory(category) {
-  if (typeof category !== "string" || !category) {
-    return "Category is required.";
-  }
-
-  if (!ALLOWED_CATEGORIES.has(category)) {
-    return "Invalid category selected.";
-  }
-
-  return "";
-}
-
 async function addExpense(request, response) {
   // Explicit allowlist. request.body is never spread into Sequelize.
   const { amount, description, category } = request.body || {};
@@ -202,6 +141,8 @@ async function addExpense(request, response) {
 
       return created;
     });
+
+    invalidateInsightsForUser(userId);
 
     return response.status(201).json({
       message: "Expense added successfully.",
@@ -275,6 +216,8 @@ async function deleteExpense(request, response) {
     if (!deleted) {
       return response.status(404).json({ message: "Expense not found." });
     }
+
+    invalidateInsightsForUser(userId);
 
     return response.status(200).json({
       message: "Expense deleted successfully.",
@@ -360,6 +303,8 @@ async function updateExpense(request, response) {
     if (!updated) {
       return response.status(404).json({ message: "Expense not found." });
     }
+
+    invalidateInsightsForUser(userId);
 
     return response.status(200).json({
       message: "Expense updated successfully.",
@@ -466,6 +411,8 @@ async function patchExpense(request, response) {
       return response.status(404).json({ message: "Expense not found." });
     }
 
+    invalidateInsightsForUser(userId);
+
     return response.status(200).json({
       message: "Expense partially updated successfully.",
       expense: toPublicExpense(updated),
@@ -476,4 +423,16 @@ async function patchExpense(request, response) {
   }
 }
 
-module.exports = { addExpense, getExpenses, deleteExpense, updateExpense, patchExpense };
+module.exports = {
+  addExpense,
+  getExpenses,
+  deleteExpense,
+  updateExpense,
+  patchExpense,
+  ALLOWED_CATEGORIES: [...ALLOWED_CATEGORIES],
+  MAX_DESCRIPTION_LENGTH,
+  MAX_AMOUNT,
+  validateAmount,
+  validateDescription,
+  validateCategory,
+};

@@ -18,6 +18,10 @@
         </a>
 
         <div class="dashboard-actions">
+          <span class="ai-provider-status" id="ai-provider-status" data-state="checking" aria-live="polite">
+            <span class="ai-provider-dot" aria-hidden="true"></span>
+            <span id="ai-provider-status-text">Checking AI…</span>
+          </span>
           <span class="premium-badge" id="premium-badge" hidden>
             Premium member
           </span>
@@ -88,6 +92,28 @@
               </p>
             </div>
 
+            <div class="smart-entry" aria-labelledby="smart-add-title">
+              <label class="smart-entry__label" for="smart-expense-input" id="smart-add-title">
+                Smart Add Expense
+              </label>
+              <div class="smart-entry__row">
+                <input
+                  type="text"
+                  id="smart-expense-input"
+                  class="smart-entry__input"
+                  maxlength="255"
+                  placeholder="e.g. Spent 350 rupees on lunch at Domino's"
+                  autocomplete="off"
+                />
+                <button type="button" class="smart-entry__button" id="smart-add-button">
+                  Fill form
+                </button>
+              </div>
+              <p class="smart-entry__status" id="smart-add-status" role="status" aria-live="polite">
+                Describe an expense in plain English or Hinglish.
+              </p>
+            </div>
+
             <form id="expense-form" novalidate>
               <div class="field">
                 <label for="expense-amount">Amount spent (₹)</label>
@@ -123,7 +149,14 @@
               </div>
 
               <div class="field">
-                <label for="expense-category">Category</label>
+                <label for="expense-category">
+                  Category
+                  <span class="ai-suggested-badge" id="ai-suggested-badge" hidden>AI Suggested</span>
+                  <span class="ai-analyzing" id="ai-analyzing" hidden>
+                    <span class="ai-analyzing__spinner" aria-hidden="true"></span>
+                    AI is analyzing...
+                  </span>
+                </label>
                 <select
                   id="expense-category"
                   name="category"
@@ -206,6 +239,26 @@
             </div>
           </section>
         </div>
+
+        <section class="panel panel--insights" aria-labelledby="insights-title">
+          <div class="panel-heading panel-heading--split">
+            <div>
+              <p class="eyebrow">AI insights</p>
+              <h2 id="insights-title">AI Spending Insights</h2>
+            </div>
+            <button type="button" class="insights-button" id="generate-insights-button">
+              Generate Insights
+            </button>
+          </div>
+          <p class="panel-subtitle">
+            Generated on demand from your expenses only. Totals are calculated by the app, not the AI.
+          </p>
+          <div class="insights-metrics" id="insights-metrics" hidden></div>
+          <p class="insights-summary" id="insights-summary" role="status" aria-live="polite">
+            Click Generate Insights to see a simple explanation of your spending.
+          </p>
+          <ul class="insights-suggestions" id="insights-suggestions" hidden></ul>
+        </section>
 
         <section
           class="panel panel--leaderboard"
