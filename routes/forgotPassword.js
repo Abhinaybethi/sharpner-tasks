@@ -1,6 +1,7 @@
 "use strict";
 
 const express = require("express");
+const { passwordResetLimiter } = require("../middleware/rateLimiter");
 const {
   createForgotPasswordRequest,
   verifyResetLink,
@@ -11,8 +12,9 @@ const router = express.Router();
 
 // Public, unauthenticated route. This is called when the user enters their
 // email in the forgot-password form. The response always returns the same
-// generic message to prevent account enumeration.
-router.post("/forgotpassword", createForgotPasswordRequest);
+// generic message to prevent account enumeration. The dedicated limiter caps
+// how many reset requests one client can trigger.
+router.post("/forgotpassword", passwordResetLimiter, createForgotPasswordRequest);
 
 // GET /forgotpassword/resetpassword/:requestId
 // Validates the token existence, expiration, and active status without

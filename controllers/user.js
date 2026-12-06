@@ -40,10 +40,14 @@ function setAuthCookies(response, user) {
   // Validates the secret without ever logging it.
   const { secret, expiresIn, algorithm } = getJwtConfig();
 
-  const token = jwt.sign({ userId: user.id }, secret, {
-    expiresIn,
-    algorithm,
-  });
+  const token = jwt.sign(
+    { userId: user.id, passwordVersion: Number(user.passwordVersion || 0) },
+    secret,
+    {
+      expiresIn,
+      algorithm,
+    }
+  );
 
   const isSecure = process.env.NODE_ENV === "production";
 

@@ -1,7 +1,9 @@
 "use strict";
 
-const ForgotPasswordRequest = require("../models/forgotPasswordRequest");
-const { generateResetToken } = require("../models/forgotPasswordRequest");
+const {
+  ForgotPasswordRequest,
+  generateResetToken,
+} = require("../models/forgotPasswordRequest");
 const User = require("../models/user");
 const bcrypt = require("bcryptjs");
 const { sequelize } = require("../config/database");
@@ -44,19 +46,17 @@ async function createForgotPasswordRequest(request, response) {
   }
 
   // Generate a one-time token and its SHA-256 hash.
-  const { token, tokenHash } = generateResetToken();
+  const { hash: tokenHash } = generateResetToken();
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
 
   // Create the request record with hash (never plaintext token) and expiration.
-  const requestRecord = await ForgotPasswordRequest.create(
-    {
-      userId: user.id,
-      tokenHash,
-      expiresAt,
-      isActive: true,
-    },
-    { transaction: await sequelize.transaction() }
-  );
+  // A single INSERT is atomic, so no explicit transaction is needed here.
+  const requestRecord = await ForgotPasswordRequest.create({
+    userId: user.id,
+    tokenHash,
+    expiresAt,
+    isActive: true,
+  });
 
   return response.status(200).json({
     message: "If an account with that email exists, a reset link has been sent.",
@@ -143,7 +143,8 @@ async function verifyResetLink(request, response) {
  * inserting a duplicate hash for the same user.
  */
 async function resetPassword(request, response) {
-  const { requestId, password } = request.paramsBody || {};
+  const { requestId } = request.params || {};
+  const { password } = request.body || {};
 
   if (!requestId) {
     return response.status(400).json({ message: "Request ID is required." });

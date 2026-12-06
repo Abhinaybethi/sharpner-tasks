@@ -45,10 +45,18 @@ async function authenticate(request, response, next) {
 
   try {
     const user = await User.findByPk(userId, {
-      attributes: ["id", "name", "email", "isPremium"],
+      attributes: ["id", "name", "email", "isPremium", "passwordVersion"],
     });
 
     if (!user) {
+      return unauthorized(response);
+    }
+
+    // A password reset increments passwordVersion. Tokens issued before the
+    // reset still carry the previous value and must stop working immediately.
+    const tokenVersion = Number(decoded.passwordVersion || 0);
+    const currentVersion = Number(user.passwordVersion || 0);
+    if (tokenVersion !== currentVersion) {
       return unauthorized(response);
     }
 

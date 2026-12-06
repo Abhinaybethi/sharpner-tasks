@@ -280,15 +280,34 @@ function initializeLoginForm() {
     }
 
     async function sendForgotPasswordRequest(emailValue) {
-      if (
-        typeof axios === "undefined" ||
-        !axios ||
-        typeof axios.post !== "function"
-      ) {
-        throw new Error("HTTP client unavailable.");
+      let response;
+
+      try {
+        response = await fetch(FORGOT_PASSWORD_ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: emailValue }),
+        });
+      } catch {
+        throw new Error("Unable to reach the server.");
       }
 
-      return axios.post(FORGOT_PASSWORD_ENDPOINT, { email: emailValue });
+      let data = {};
+      try {
+        data = await response.json();
+      } catch {
+        data = {};
+      }
+
+      if (!response.ok) {
+        const error = new Error(
+          (data && data.message) || "Reset request failed."
+        );
+        error.response = { data };
+        throw error;
+      }
+
+      return { data };
     }
 
     forgotTrigger.addEventListener("click", () => setForgotMode(true));

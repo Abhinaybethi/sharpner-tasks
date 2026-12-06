@@ -89,12 +89,13 @@ const totalExpensesEl = byId("total-expenses");
 const netBalanceEl = byId("net-balance");
 const incomeNote = byId("income-note");
 const categoryList = byId("category-list");
+const categoryBreakdown = byId("category-breakdown");
 const transactionTable = byId("transaction-table");
 const transactionTableBody = byId("transaction-table-body");
 const emptyTransactions = byId("empty-transactions");
 const prevPeriodBtn = byId("prev-period-btn");
 const nextPeriodBtn = byId("next-period-btn");
-const activeReportTab = "daily";
+let activeReportTab = "daily";
 const aiProviderStatusText = byId("ai-provider-status-text");
 const aiSuggestedBadge = byId("ai-suggested-badge");
 const aiAnalyzing = byId("ai-analyzing");
@@ -1061,7 +1062,7 @@ function renderCategoryBreakdown(breakdown) {
   categoryList.hidden = false;
   categoryList.innerHTML = "";
 
-  for ([category, entry] of Array.from(breakdown.entries()).sort(
+  for (const [category, entry] of Array.from(breakdown.entries()).sort(
     (a, b) => b.paise - a.paise
   )) {
     const item = document.createElement("div");
@@ -1350,6 +1351,9 @@ function initializeReportPage() {
   activeReportTab = "daily";
   loadReportExpenses("daily");
 }
+
+/** Replace the transaction table with the supplied expense list. */
+function renderExpenseTable(currentExpenses) {
   expenses = currentExpenses;
   tableBody.replaceChildren();
 
