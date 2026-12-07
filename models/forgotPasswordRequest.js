@@ -65,9 +65,11 @@ const ForgotPasswordRequest = sequelize.define(
     timestamps: true,
     indexes: [
       {
+        name: "forgot_password_requests_user_id",
         fields: ["userId"],
       },
       {
+        name: "forgot_password_requests_expires_at",
         fields: ["expiresAt"],
       },
     ],
@@ -87,16 +89,53 @@ ForgotPasswordRequest.belongsTo(User, {
 });
 
 /**
+ * Returns the SHA-256 hex digest stored in the database for a plaintext reset
+ * token. The plaintext token itself is never persisted or logged.
+ */
+function hashResetToken(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex");
+}
+
+/**
+ * Constant-time comparison between a plaintext reset token and the stored
+ * SHA-256 digest. Returns false for any malformed input instead of throwing.
+ */
+function resetTokenMatches(token, storedHash) {
+  if (
+    typeof token !== "string" ||
+    token.length === 0 ||
+    typeof storedHash !== "string" ||
+    !/^[a-f0-9]{64}$/i.test(storedHash)
+  ) {
+    return false;
+  }
+
+  const candidate = Buffer.from(hashResetToken(token), "hex");
+  const expected = Buffer.from(storedHash, "hex");
+
+  if (candidate.length !== expected.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(candidate, expected);
+}
+
+/**
  * Generates a cryptographically secure random token (256 bits) and returns
  * its SHA-256 hash. The plaintext token is only kept in memory and is never
  * stored in the database or logged.
  */
 function generateResetToken() {
-  // 32 bytes = 256 bits of entropy, RFC 4122 v4 compatible format.
+  // 32 bytes = 256 bits of entropy; base64 keeps the URL compact.
   const raw = crypto.randomBytes(32);
-  const token = raw.toString("base64"); // 44 chars base64, URL-safe when trimmed
-  const hash = crypto.createHash("sha256").update(token).digest("hex"); // 64 chars
+  const token = raw.toString("base64");
+  const hash = hashResetToken(token);
   return { token, hash };
 }
 
-module.exports = { ForgotPasswordRequest, generateResetToken };
+module.exports = {
+  ForgotPasswordRequest,
+  generateResetToken,
+  hashResetToken,
+  resetTokenMatches,
+};

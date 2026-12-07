@@ -113,6 +113,15 @@ function initializeLoginForm() {
     submitLabel.textContent = isBusy ? "Logging in…" : "Log in";
   }
 
+  // The reset page redirects here after a successful password change.
+  const resetParam = new URLSearchParams(window.location.search).get("reset");
+  if (resetParam === "success") {
+    setStatus(
+      "Your password has been reset. Log in with your new password.",
+      "success"
+    );
+  }
+
   Object.entries(fields).forEach(([fieldName, input]) => {
     input.addEventListener("input", () => {
       setStatus("");

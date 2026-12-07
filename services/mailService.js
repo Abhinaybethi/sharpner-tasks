@@ -29,16 +29,33 @@ function maskEmail(email) {
   return `${value[0]}***${value.slice(atIndex)}`;
 }
 
-function buildPasswordResetEmail({ name }) {
+function normalizeResetUrl(resetUrl) {
+  const value = String(resetUrl || "").trim();
+
+  if (!/^https?:\/\/[^\s]+$/i.test(value)) {
+    throw new MailServiceError("A valid password reset URL is required.");
+  }
+
+  return value;
+}
+
+function buildPasswordResetEmail({ name, resetUrl, expiresInMinutes = 15 }) {
   const safeName = escapeHtml(String(name || "").trim() || "there");
+  const safeResetUrl = escapeHtml(normalizeResetUrl(resetUrl));
+  const expiryMinutes = Number.isFinite(Number(expiresInMinutes))
+    ? Math.max(1, Number(expiresInMinutes))
+    : 15;
   const subject = "Reset your Expense Tracker password";
 
   const textContent = [
     `Hi ${String(name || "").trim() || "there"},`,
     "",
     "We received a request to reset the password for your Expense Tracker account.",
-    "This is a dummy reset email sent by the forgot-password flow.",
+    "Open the link below to choose a new password:",
     "",
+    normalizeResetUrl(resetUrl),
+    "",
+    `This link expires in ${expiryMinutes} minutes and can be used only once.`,
     "If you did not request a password reset, you can safely ignore this email.",
     "Your password has not been changed.",
     "",
@@ -46,18 +63,44 @@ function buildPasswordResetEmail({ name }) {
   ].join("\n");
 
   const htmlContent = `
-    <div style="font-family:Segoe UI,Arial,sans-serif;line-height:1.6;color:#0b2545">
-      <h2 style="margin:0 0 16px">Reset your Expense Tracker password</h2>
-      <p>Hi ${safeName},</p>
-      <p>
-        We received a request to reset the password for your Expense Tracker
-        account. This is a dummy reset email sent by the forgot-password flow.
-      </p>
-      <p>
-        If you did not request a password reset, you can safely ignore this
-        email. Your password has not been changed.
-      </p>
-      <p style="margin-top:24px">— Expense Tracker</p>
+    <div style="margin:0;padding:0;background:#f3f9ff">
+      <div style="max-width:560px;margin:0 auto;padding:32px 20px;font-family:Segoe UI,Arial,sans-serif;line-height:1.6;color:#071a33">
+        <div style="padding:28px 30px;border:1px solid #dde9f7;border-radius:22px;background:#ffffff">
+          <p style="margin:0 0 6px;color:#007de9;font-size:12px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase">
+            Expense Tracker
+          </p>
+          <h2 style="margin:0 0 16px;font-size:24px;line-height:1.2;color:#071a33">
+            Reset your password
+          </h2>
+          <p style="margin:0 0 14px">Hi ${safeName},</p>
+          <p style="margin:0 0 22px">
+            We received a request to reset the password for your Expense Tracker
+            account. Choose a new password using the button below.
+          </p>
+          <p style="margin:0 0 24px">
+            <a href="${safeResetUrl}"
+               style="display:inline-block;padding:13px 22px;border-radius:12px;background:linear-gradient(135deg,#0034eb,#007de9 60%,#02eac0);color:#ffffff;font-size:15px;font-weight:700;text-decoration:none">
+              Reset my password
+            </a>
+          </p>
+          <p style="margin:0 0 8px;color:#5c7290;font-size:13px">
+            If the button does not work, copy and paste this link into your browser:
+          </p>
+          <p style="margin:0 0 22px;word-break:break-all;font-size:13px">
+            <a href="${safeResetUrl}" style="color:#007de9">${safeResetUrl}</a>
+          </p>
+          <p style="margin:0 0 14px;padding:12px 14px;border-radius:10px;background:#eaf4ff;color:#22395c;font-size:13px">
+            This link expires in ${expiryMinutes} minutes and can be used only once.
+          </p>
+          <p style="margin:0;color:#5c7290;font-size:13px">
+            If you did not request a password reset, you can safely ignore this
+            email. Your password has not been changed.
+          </p>
+        </div>
+        <p style="margin:18px 0 0;text-align:center;color:#5c7290;font-size:12px">
+          Private by design. Your data stays yours.
+        </p>
+      </div>
     </div>
   `.trim();
 
@@ -67,9 +110,9 @@ function buildPasswordResetEmail({ name }) {
 /**
  * Sends the forgot-password notification through Brevo's transactional email
  * API. Fails with a safe error when the provider rejects the request; the API
- * key is never included in the thrown message.
+ * key and the reset token are never included in the thrown message or logs.
  */
-async function sendPasswordResetEmail({ to, name }) {
+async function sendPasswordResetEmail({ to, name, resetUrl, expiresInMinutes }) {
   const recipient = String(to || "").trim().toLowerCase();
 
   if (!recipient || !EMAIL_PATTERN.test(recipient)) {
@@ -77,11 +120,16 @@ async function sendPasswordResetEmail({ to, name }) {
   }
 
   const config = getMailConfig();
-  const { subject, textContent, htmlContent } = buildPasswordResetEmail({ name });
+  const { subject, textContent, htmlContent } = buildPasswordResetEmail({
+    name,
+    resetUrl,
+    expiresInMinutes,
+  });
 
   if (config.transport === "console") {
     // Local/demo transport: no external request, no real delivery. The
-    // address is masked so personal data is not written to the log.
+    // address is masked and the reset URL (which contains the one-time token)
+    // is never written to the log.
     console.warn(
       `[mail:console] Password reset email for ${maskEmail(
         recipient

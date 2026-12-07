@@ -1,7 +1,8 @@
 "use strict";
 
-// Focused security audit tests for the Forgot Password implementation.
-// The test process always points at the isolated test database.
+// Focused security tests for the password-recovery implementation.
+// The test process always points at the isolated test database and never
+// sends real email (the mail service is replaced below).
 require("dotenv").config();
 process.env.NODE_ENV = "test";
 process.env.DB_HOST = process.env.TEST_DB_HOST || "127.0.0.1";
@@ -15,26 +16,46 @@ process.env.JWT_SECRET =
 process.env.AUTH_RATE_LIMIT_MAX = "10000";
 process.env.PASSWORD_RESET_RATE_LIMIT_MAX = "10000";
 process.env.AI_ENABLED = "false";
+process.env.MAIL_TRANSPORT = "console";
 
 if (!/test/i.test(String(process.env.DB_NAME))) {
   throw new Error("Refusing to run outside an isolated test database.");
 }
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const { spawn } = require("node:child_process");
-const mysql = require("mysql2/promise");
 const bcrypt = require("bcryptjs");
+const mysql = require("mysql2/promise");
 
 const app = require("../app");
 const { sequelize, initializeDatabase } = require("../config/database");
 const User = require("../models/user");
-const ForgotPasswordRequest = require("../models/forgotPasswordRequest");
+const {
+  ForgotPasswordRequest,
+} = require("../models/forgotPasswordRequest");
+const mailService = require("../services/mailService");
 
 const runId = Date.now();
+const GENERIC_MESSAGE =
+  "If an account with that email exists, a reset link has been sent.";
+
+// Never send real email from tests. The controller calls this module method,
+// so replacing it captures each generated reset URL without touching Brevo.
+const resetEmails = new Map();
+mailService.sendPasswordResetEmail = async ({
+  to,
+  name,
+  resetUrl,
+  expiresInMinutes,
+}) => {
+  resetEmails.set(String(to || "").toLowerCase(), {
+    name,
+    resetUrl,
+    expiresInMinutes,
+  });
+  return { delivered: false, transport: "test" };
+};
+
 let server;
-let chrome = null;
 
 async function ensureDatabase() {
   const connectionOptions = {
@@ -65,126 +86,45 @@ async function ensureDatabase() {
   }
 }
 
-function chromeExecutable() {
-  return [
-    process.env.CHROME_PATH,
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  ]
-    .filter(Boolean)
-    .find((candidate) => fs.existsSync(candidate));
-}
-
-async function waitForFile(filePath, timeoutMs = 15000) {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    if (fs.existsSync(filePath)) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`Timed out waiting for ${filePath}`);
-}
-
-class CdpClient {
-  constructor(socket) {
-    this.socket = socket;
-    this.nextId = 1;
-    this.pending = new Map();
-    socket.addEventListener("message", (event) => {
-      const message = JSON.parse(
-        typeof event.data === "string" ? event.data : String(event.data)
-      );
-      if (message.id && this.pending.has(message.id)) {
-        const { resolve, reject } = this.pending.get(message.id);
-        this.pending.delete(message.id);
-        if (message.error) reject(new Error(message.error.message));
-        else resolve(message.result);
-      }
-    });
-  }
-
-  send(method, params = {}) {
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.socket.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async evaluate(expression) {
-    const result = await this.send("Runtime.evaluate", {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (result.exceptionDetails) {
-      throw new Error(
-        result.exceptionDetails.text || "Browser evaluation failed."
-      );
-    }
-    return result.result ? result.result.value : undefined;
-  }
-}
-
-async function launchBrowser() {
-  const executable = chromeExecutable();
-  assert.ok(executable, "Chrome or Edge is required.");
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-verify-"));
-  const child = spawn(
-    executable,
-    [
-      "--headless=new",
-      "--disable-gpu",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${userDataDir}`,
-      "about:blank",
-    ],
-    { stdio: "ignore" }
-  );
-  const portFile = path.join(userDataDir, "DevToolsActivePort");
-  await waitForFile(portFile);
-  const [port] = fs.readFileSync(portFile, "utf8").split(/\r?\n/);
-  const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) =>
-    r.json()
-  );
-  const target = targets.find((entry) => entry.type === "page");
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    socket.addEventListener("open", resolve, { once: true });
-    socket.addEventListener("error", reject, { once: true });
-  });
-  const client = new CdpClient(socket);
-  await client.send("Page.enable");
-  await client.send("Runtime.enable");
-  return { child, client, userDataDir };
-}
-
-async function waitForBrowser(client, expression, timeoutMs = 30000) {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      if (await client.evaluate(expression)) return;
-    } catch {
-      // Page may still be navigating.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
-  throw new Error(`Timed out: ${expression}`);
-}
-
-// Helper: create a test user and return { jar, user }
-async function createTestUser(emailSuffix, password) {
+function createTestUser(emailSuffix, password) {
   const email = `security.${runId}.${emailSuffix}@example.com`;
   const pass = password || "SecurePass!2026";
-  const hashedPassword = await bcrypt.hash(pass, 10);
-  const user = await User.create({
-    name: "Security Test",
-    email,
-    password: hashedPassword,
-  });
-  return { email, user, password: pass };
+  return (async () => {
+    const hashedPassword = await bcrypt.hash(pass, 10);
+    const user = await User.create({
+      name: "Security Test",
+      email,
+      password: hashedPassword,
+    });
+    return { email, user, password: pass };
+  })();
+}
+
+function parseResetUrl(resetUrl) {
+  const url = new URL(resetUrl);
+  const match = url.pathname.match(/^\/password\/reset\/([^/]+)$/);
+  assert.ok(match, `Unexpected reset URL path: ${url.pathname}`);
+
+  return {
+    requestId: decodeURIComponent(match[1]),
+    token: url.searchParams.get("token"),
+  };
+}
+
+function tokenCookie(response) {
+  const setCookies =
+    typeof response.headers.getSetCookie === "function"
+      ? response.headers.getSetCookie()
+      : [];
+  const raw = setCookies.find((entry) => /^token=/i.test(entry)) ||
+    response.headers.get("set-cookie") ||
+    "";
+  const match = raw.match(/token=[^;]+/i);
+  return match ? match[0] : "";
+}
+
+async function readJson(response) {
+  return response.json().catch(() => ({}));
 }
 
 (async () => {
@@ -195,20 +135,49 @@ async function createTestUser(emailSuffix, password) {
   await new Promise((resolve) => server.once("listening", resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
+  async function requestReset(email) {
+    resetEmails.delete(String(email).toLowerCase());
+
+    const response = await fetch(`${baseUrl}/password/forgotpassword`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    });
+    const body = await readJson(response);
+
+    assert.equal(response.status, 200);
+    assert.equal(body.message, GENERIC_MESSAGE);
+    assert.ok(
+      !Object.prototype.hasOwnProperty.call(body, "requestId"),
+      "The API must not expose the reset request id"
+    );
+
+    const entry = resetEmails.get(String(email).toLowerCase());
+    assert.ok(entry, "A password reset email should have been generated");
+
+    return { body, entry, ...parseResetUrl(entry.resetUrl) };
+  }
+
+  async function consumeReset({ requestId, token }, password, extra = {}) {
+    return fetch(`${baseUrl}/password/resetpassword/${requestId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, password, confirmPassword: password, ...extra }),
+    });
+  }
+
   let passed = 0;
   let failed = 0;
 
-  function test(name, fn) {
-    return async () => {
-      try {
-        await fn();
-        passed++;
-        console.log(`  ✅ ${name}`);
-      } catch (e) {
-        failed++;
-        console.log(`  ❌ ${name}: ${e.message}`);
-      }
-    };
+  async function test(name, fn) {
+    try {
+      await fn();
+      passed++;
+      console.log(`  ✅ ${name}`);
+    } catch (error) {
+      failed++;
+      console.log(`  ❌ ${name}: ${error.message}`);
+    }
   }
 
   // ------------------------------------------------------------
@@ -217,22 +186,26 @@ async function createTestUser(emailSuffix, password) {
   await test(
     "Test 1: Existing and unknown emails receive equivalent generic responses",
     async () => {
-      const { email: existEmail, user: existUser } = await createTestUser("exist1");
-      const { email: unknownEmail } = await createTestUser("unknown1");
+      const { email: existEmail, user: existUser } = await createTestUser(
+        "exist1"
+      );
+      const unknownEmail = `security.${runId}.missing1@example.com`;
 
+      resetEmails.delete(existEmail);
       const existRes = await fetch(`${baseUrl}/password/forgotpassword`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: existEmail }),
       });
-      const existBody = await existRes.json();
+      const existBody = await readJson(existRes);
 
+      resetEmails.delete(unknownEmail);
       const unknownRes = await fetch(`${baseUrl}/password/forgotpassword`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: unknownEmail }),
       });
-      const unknownBody = await unknownRes.json();
+      const unknownBody = await readJson(unknownRes);
 
       assert.equal(existRes.status, 200, "Existing email should return 200");
       assert.equal(unknownRes.status, 200, "Unknown email should return 200");
@@ -241,271 +214,517 @@ async function createTestUser(emailSuffix, password) {
         unknownBody.message,
         "Both should return the same generic message"
       );
-      assert.match(
-        existBody.message,
-        /If an account with that email exists/,
-        "Message should prevent account enumeration"
+      assert.equal(existBody.message, GENERIC_MESSAGE);
+      assert.ok(
+        !Object.prototype.hasOwnProperty.call(existBody, "requestId"),
+        "Existing-email response must not expose a request id"
       );
-      assert.match(
-        unknownBody.message,
-        /If an account with that email exists/,
-        "Message should prevent account enumeration"
+      assert.ok(
+        resetEmails.has(existEmail),
+        "Existing address should trigger an email"
+      );
+      assert.ok(
+        !resetEmails.has(unknownEmail),
+        "Unknown address should not trigger an email"
       );
 
       // Cleanup
       await ForgotPasswordRequest.destroy({ where: { userId: existUser.id } });
       await User.destroy({ where: { email: existEmail } });
       await User.destroy({ where: { email: unknownEmail } });
+      resetEmails.delete(existEmail);
+      resetEmails.delete(unknownEmail);
     }
   );
 
   // ------------------------------------------------------------
-  // Test 2: Valid reset links remain usable after repeated GET requests,
-  //         while expired and invalid tokens are rejected
+  // Test 2: Valid links require the token, tolerate repeated GETs, and
+  //         expired links are rejected for both GET and POST
   // ------------------------------------------------------------
   await test(
     "Test 2: Token validity and expiration",
     async () => {
-      const { email: userEmail, user: userObj, password: userPw } = await createTestUser("token2");
-      const createRes = await fetch(`${baseUrl}/password/forgotpassword`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: userEmail }),
-      });
-      const createBody = await createRes.json();
-      assert.equal(createRes.status, 200);
-      const requestId = createBody.requestId;
-      assert.ok(requestId, "Should receive a requestId");
+      const { email: userEmail, user: userObj } = await createTestUser(
+        "token2"
+      );
+      const { requestId, token } = await requestReset(userEmail);
 
-      // GET the same link multiple times - should remain usable (isActive stays true)
+      // GET the same link multiple times - should remain usable.
       for (let i = 0; i < 5; i++) {
-        const getRes = await fetch(`${baseUrl}/password/resetpassword/${requestId}`, {
-          method: "GET",
-        });
-        const getBody = await getRes.json();
-        assert.equal(getRes.status, 200, `GET attempt ${i + 1} should return 200`);
+        const getRes = await fetch(
+          `${baseUrl}/password/resetpassword/${requestId}?token=${encodeURIComponent(
+            token
+          )}`,
+          { method: "GET" }
+        );
+        const getBody = await readJson(getRes);
+        assert.equal(
+          getRes.status,
+          200,
+          `GET attempt ${i + 1} should return 200`
+        );
         assert.equal(
           getBody.message,
           "Reset link is valid. Please submit a new password."
         );
       }
 
-      // Now attempt the actual password reset - should work
-      const resetRes = await fetch(`${baseUrl}/password/resetpassword/${requestId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: "NewSecurePass!2026" }),
-      });
-      const resetBody = await resetRes.json();
-      assert.equal(resetRes.status, 200, "Password reset should succeed");
-      assert.equal(resetBody.message, "Password has been reset successfully.");
+      // The request id alone must not authorize the link.
+      const noTokenRes = await fetch(
+        `${baseUrl}/password/resetpassword/${requestId}`,
+        { method: "GET" }
+      );
+      assert.equal(noTokenRes.status, 404, "Missing token should return 404");
 
-      // Token should now be inactive
-      const checkRes = await fetch(`${baseUrl}/password/resetpassword/${requestId}`, {
-        method: "GET",
-      });
-      const checkBody = await checkRes.json();
-      assert.equal(checkRes.status, 404, "Token should be inactive after consumption");
-      assert.match(
-        checkBody.message,
-        /Invalid or expired reset link/,
-        "Should return generic error after consumption"
+      const wrongTokenRes = await fetch(
+        `${baseUrl}/password/resetpassword/${requestId}?token=${"A".repeat(
+          44
+        )}`,
+        { method: "GET" }
+      );
+      assert.equal(wrongTokenRes.status, 404, "Wrong token should return 404");
+
+      // Reset with the correct token should succeed.
+      const resetRes = await consumeReset(
+        { requestId, token },
+        "NewSecurePass!2026"
+      );
+      const resetBody = await readJson(resetRes);
+      assert.equal(resetRes.status, 200, "Password reset should succeed");
+      assert.equal(
+        resetBody.message,
+        "Password has been reset successfully."
       );
 
-      // Expired token test: set expiresAt to past
+      // Token should now be inactive.
+      const checkRes = await fetch(
+        `${baseUrl}/password/resetpassword/${requestId}?token=${encodeURIComponent(
+          token
+        )}`,
+        { method: "GET" }
+      );
+      assert.equal(
+        checkRes.status,
+        404,
+        "Token should be inactive after consumption"
+      );
+
+      // Expired token: fresh request, then move expiresAt into the past.
+      const expired = await requestReset(userEmail);
       await ForgotPasswordRequest.update(
         { expiresAt: new Date(Date.now() - 60 * 1000) },
-        { where: { id: requestId } }
+        { where: { id: expired.requestId } }
       );
-      const expiredRes = await fetch(`${baseUrl}/password/resetpassword/${requestId}`, {
-        method: "GET",
-      });
-      assert.equal(expiredRes.status, 404, "Expired token should return 404");
 
-      // Invalid token test
-      const invalidRes = await fetch(`${baseUrl}/password/resetpassword/${runId}-invalid`, {
-        method: "GET",
-      });
-      assert.equal(invalidRes.status, 404, "Invalid token UUID should return 404");
+      const expiredGet = await fetch(
+        `${baseUrl}/password/resetpassword/${
+          expired.requestId
+        }?token=${encodeURIComponent(expired.token)}`
+      );
+      assert.equal(expiredGet.status, 404, "Expired GET should return 404");
+
+      const expiredPost = await consumeReset(expired, "ExpiredLink!2026");
+      assert.equal(expiredPost.status, 404, "Expired POST should return 404");
+
+      // Invalid request id.
+      const invalidRes = await fetch(
+        `${baseUrl}/password/resetpassword/${runId}-invalid?token=abc`,
+        { method: "GET" }
+      );
+      assert.equal(
+        invalidRes.status,
+        404,
+        "Invalid token UUID should return 404"
+      );
 
       // Cleanup
       await ForgotPasswordRequest.destroy({ where: { userId: userObj.id } });
       await User.destroy({ where: { email: userEmail } });
+      resetEmails.delete(userEmail);
     }
   );
 
   // ------------------------------------------------------------
-  // Test 3: Successful password reset updates password, consumes token,
-  //         and invalidates previous authentication sessions
+  // Test 3: Successful reset updates the password, consumes the token,
+  //         and rejects previously issued JWTs
   // ------------------------------------------------------------
   await test(
     "Test 3: Password reset with session invalidation",
     async () => {
-      const { email: userEmail3, user: userObj3 } = await createTestUser("session3");
+      const {
+        email: userEmail3,
+        user: userObj3,
+        password: originalPassword,
+      } = await createTestUser("session3");
 
-      const createRes = await fetch(`${baseUrl}/password/forgotpassword`, {
+      // Establish a real pre-reset session.
+      const preLogin = await fetch(`${baseUrl}/user/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: userEmail3 }),
+        body: JSON.stringify({
+          email: userEmail3,
+          password: originalPassword,
+        }),
       });
-      const createBody = await createRes.json();
-      const requestId = createBody.requestId;
-      assert.ok(requestId);
+      assert.equal(preLogin.status, 200, "Pre-reset login should succeed");
+      const oldCookie = tokenCookie(preLogin);
+      assert.ok(oldCookie, "Login should set a token cookie");
 
-      // GET the link (should remain valid, not consumed)
-      await fetch(`${baseUrl}/password/resetpassword/${requestId}`, { method: "GET" });
-
-      // POST password reset
-      const resetRes = await fetch(`${baseUrl}/password/resetpassword/${requestId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: "BrandNewPass!2026" }),
+      const meBefore = await fetch(`${baseUrl}/api/me`, {
+        headers: { Cookie: oldCookie },
       });
+      assert.equal(meBefore.status, 200, "Pre-reset JWT should be valid");
+
+      const { requestId, token } = await requestReset(userEmail3);
+
+      const getRes = await fetch(
+        `${baseUrl}/password/resetpassword/${requestId}?token=${encodeURIComponent(
+          token
+        )}`
+      );
+      assert.equal(getRes.status, 200);
+
+      const resetRes = await consumeReset(
+        { requestId, token },
+        "BrandNewPass!2026"
+      );
       assert.equal(resetRes.status, 200, "Password reset should succeed");
 
-      // Verify the password was actually updated by logging in with the new password
+      // New password works.
       const loginRes = await fetch(`${baseUrl}/user/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: userEmail3, password: "BrandNewPass!2026" }),
+        body: JSON.stringify({
+          email: userEmail3,
+          password: "BrandNewPass!2026",
+        }),
       });
-      assert.equal(loginRes.status, 200, "Should be able to log in with new password");
+      assert.equal(
+        loginRes.status,
+        200,
+        "Should be able to log in with new password"
+      );
 
-      // Verify old password no longer works
+      // Old password no longer works.
       const oldLoginRes = await fetch(`${baseUrl}/user/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: userEmail3, password: "oldpass" }),
+        body: JSON.stringify({
+          email: userEmail3,
+          password: originalPassword,
+        }),
       });
-      assert.equal(oldLoginRes.status, 401, "Old password should no longer work");
+      assert.equal(
+        oldLoginRes.status,
+        401,
+        "Old password should no longer work"
+      );
 
-      // Verify passwordVersion was incremented
+      // Previously issued JWT is rejected immediately.
+      const meAfter = await fetch(`${baseUrl}/api/me`, {
+        headers: { Cookie: oldCookie },
+      });
+      assert.equal(
+        meAfter.status,
+        401,
+        "Pre-reset JWT should be rejected after passwordVersion increments"
+      );
+
       const userAfter = await User.findOne({ where: { email: userEmail3 } });
-      assert.ok(userAfter.passwordVersion > 0, "passwordVersion should be incremented");
-      assert.equal(userAfter.passwordVersion, 1, "passwordVersion should be 1 after first reset");
+      assert.equal(
+        userAfter.passwordVersion,
+        1,
+        "passwordVersion should be 1 after first reset"
+      );
 
-      // Verify token is consumed
       const tokenCheck = await ForgotPasswordRequest.findByPk(requestId);
-      assert.ok(tokenCheck.isActive === false, "Token should be marked inactive after reset");
+      assert.equal(
+        tokenCheck.isActive,
+        false,
+        "Token should be marked inactive after reset"
+      );
 
       // Cleanup
       await ForgotPasswordRequest.destroy({ where: { userId: userObj3.id } });
       await User.destroy({ where: { email: userEmail3 } });
+      resetEmails.delete(userEmail3);
     }
   );
 
   // ------------------------------------------------------------
-  // Test 4: Repeated and concurrent reset requests cannot reuse the same token
+  // Test 4: Repeated and concurrent reset requests cannot reuse a token
   // ------------------------------------------------------------
   await test(
     "Test 4: Token reuse prevention",
     async () => {
-      const { email: userEmail4, user: userObj4 } = await createTestUser("reuse4");
+      const { email: userEmail4, user: userObj4 } = await createTestUser(
+        "reuse4"
+      );
+      const { requestId, token } = await requestReset(userEmail4);
 
-      const createRes = await fetch(`${baseUrl}/password/forgotpassword`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: userEmail4 }),
-      });
-      const createBody = await createRes.json();
-      const requestId = createBody.requestId;
-      assert.ok(requestId);
-
-      // Simulate concurrent POST requests to the same token
-      const concurrentPromises = Array.from({ length: 5 }, () =>
-        fetch(`${baseUrl}/password/resetpassword/${requestId}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ password: "DifferentPass!2026" }),
-        })
+      const concurrentResults = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          consumeReset({ requestId, token }, "DifferentPass!2026")
+        )
+      );
+      const successCount = concurrentResults.filter(
+        (result) => result.status === 200
+      ).length;
+      assert.ok(
+        successCount <= 1,
+        `Only one request should succeed, got ${successCount} successes`
       );
 
-      const concurrentResults = await Promise.all(concurrentPromises);
-      const successCount = concurrentResults.filter((r) => r.status === 200).length;
-      assert.ok(successCount <= 1, `Only one request should succeed, got ${successCount} successes`);
+      const tokenCheck = await ForgotPasswordRequest.findByPk(requestId);
+      assert.equal(
+        tokenCheck.isActive,
+        false,
+        "Token should be inactive after first use"
+      );
 
-      // The first successful one should have consumed the token
-      const firstSuccess = concurrentResults.find((r) => r.status === 200);
-      if (firstSuccess) {
-        const tokenCheck = await ForgotPasswordRequest.findByPk(requestId);
-        assert.ok(tokenCheck.isActive === false, "Token should be inactive after first use");
-      }
-
-      // Subsequent GET should all return 404
       for (let i = 0; i < 3; i++) {
-        const getRes = await fetch(`${baseUrl}/password/resetpassword/${requestId}`, {
-          method: "GET",
-        });
-        assert.equal(getRes.status, 404, `GET after consumption should return 404`);
+        const getRes = await fetch(
+          `${baseUrl}/password/resetpassword/${requestId}?token=${encodeURIComponent(
+            token
+          )}`
+        );
+        assert.equal(
+          getRes.status,
+          404,
+          "GET after consumption should return 404"
+        );
       }
 
       // Cleanup
       await ForgotPasswordRequest.destroy({ where: { userId: userObj4.id } });
       await User.destroy({ where: { email: userEmail4 } });
+      resetEmails.delete(userEmail4);
     }
   );
 
   // ------------------------------------------------------------
-  // Test 5: Database failure triggers rollback of password update and token consumption
+  // Test 5: Missing/wrong token cannot change the password, and successful
+  //         resets leave the account usable
   // ------------------------------------------------------------
   await test(
-    "Test 5: Transaction rollback on database failure",
+    "Test 5: Wrong token rejected and transaction commits on success",
     async () => {
-      const { email: userEmail5, user: userObj5 } = await createTestUser("rollback5");
+      const {
+        email: userEmail5,
+        user: userObj5,
+        password: originalPassword5,
+      } = await createTestUser("rollback5");
+      const { requestId, token } = await requestReset(userEmail5);
 
-      const createRes = await fetch(`${baseUrl}/password/forgotpassword`, {
+      const wrongToken = await consumeReset(
+        { requestId, token: "B".repeat(44) },
+        "WrongToken!2026"
+      );
+      assert.equal(
+        wrongToken.status,
+        404,
+        "Wrong token must not authorize a reset"
+      );
+
+      const noToken = await fetch(
+        `${baseUrl}/password/resetpassword/${requestId}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: "NoToken!2026" }),
+        }
+      );
+      assert.equal(noToken.status, 404, "Missing token must return 404");
+
+      // Original password still works after the rejected attempts.
+      const originalLogin = await fetch(`${baseUrl}/user/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: userEmail5 }),
+        body: JSON.stringify({
+          email: userEmail5,
+          password: originalPassword5,
+        }),
       });
-      const createBody = await createRes.json();
-      const requestId = createBody.requestId;
-      assert.ok(requestId);
+      assert.equal(
+        originalLogin.status,
+        200,
+        "Rejected attempts must not change the password"
+      );
 
-      // Normal password reset should work
-      const resetRes = await fetch(`${baseUrl}/password/resetpassword/${requestId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: "RollbackTest!2026" }),
-      });
-      assert.equal(resetRes.status, 200, "Password reset should succeed normally");
+      const resetRes = await consumeReset(
+        { requestId, token },
+        "RollbackTest!2026"
+      );
+      assert.equal(
+        resetRes.status,
+        200,
+        "Password reset should succeed normally"
+      );
 
-      // Verify the password was set
       const loginRes = await fetch(`${baseUrl}/user/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: userEmail5, password: "RollbackTest!2026" }),
+        body: JSON.stringify({
+          email: userEmail5,
+          password: "RollbackTest!2026",
+        }),
       });
-      assert.equal(loginRes.status, 200, "Should be able to log in with the new password");
+      assert.equal(
+        loginRes.status,
+        200,
+        "Should be able to log in with the new password"
+      );
 
-      // Verify token is consumed
       const tokenCheck = await ForgotPasswordRequest.findByPk(requestId);
-      assert.ok(tokenCheck.isActive === false, "Token should be inactive after successful reset");
+      assert.equal(
+        tokenCheck.isActive,
+        false,
+        "Token should be inactive after successful reset"
+      );
 
-      // Verify passwordVersion was incremented
       const userAfter = await User.findOne({ where: { email: userEmail5 } });
-      assert.ok(userAfter.passwordVersion >= 1, "passwordVersion should be incremented");
+      assert.ok(
+        userAfter.passwordVersion >= 1,
+        "passwordVersion should be incremented"
+      );
 
       // Cleanup
       await ForgotPasswordRequest.destroy({ where: { userId: userObj5.id } });
       await User.destroy({ where: { email: userEmail5 } });
+      resetEmails.delete(userEmail5);
+    }
+  );
+
+  // ------------------------------------------------------------
+  // Test 6: Confirmation mismatch is rejected without consuming the token
+  // ------------------------------------------------------------
+  await test(
+    "Test 6: Confirmation mismatch rejected",
+    async () => {
+      const { email: userEmail6, user: userObj6 } = await createTestUser(
+        "confirm6"
+      );
+      const { requestId, token } = await requestReset(userEmail6);
+
+      const mismatch = await consumeReset({ requestId, token }, "NewPass!2026", {
+        confirmPassword: "DifferentPass!2026",
+      });
+      assert.equal(mismatch.status, 400);
+      assert.equal((await readJson(mismatch)).message, "Passwords do not match.");
+
+      // The token was not consumed by the rejected request.
+      const stillValid = await fetch(
+        `${baseUrl}/password/resetpassword/${requestId}?token=${encodeURIComponent(
+          token
+        )}`
+      );
+      assert.equal(stillValid.status, 200);
+
+      const ok = await consumeReset({ requestId, token }, "NewPass!2026");
+      assert.equal(ok.status, 200);
+
+      // Cleanup
+      await ForgotPasswordRequest.destroy({ where: { userId: userObj6.id } });
+      await User.destroy({ where: { email: userEmail6 } });
+      resetEmails.delete(userEmail6);
+    }
+  );
+
+  // ------------------------------------------------------------
+  // Test 7: The HTML reset page is served and contains both password fields
+  // ------------------------------------------------------------
+  await test(
+    "Test 7: HTML password-reset page is served",
+    async () => {
+      const { email: userEmail7, user: userObj7 } = await createTestUser(
+        "page7"
+      );
+      const { requestId, token } = await requestReset(userEmail7);
+
+      const pageRes = await fetch(
+        `${baseUrl}/password/reset/${requestId}?token=${encodeURIComponent(
+          token
+        )}`
+      );
+      const html = await pageRes.text();
+
+      assert.equal(pageRes.status, 200);
+      assert.match(
+        pageRes.headers.get("content-type") || "",
+        /text\/html/
+      );
+      assert.match(pageRes.headers.get("cache-control") || "", /no-store/);
+      assert.match(html, /id="reset-form"/);
+      assert.match(html, /id="reset-password"/);
+      assert.match(html, /id="reset-confirm-password"/);
+      assert.match(html, /type="password"/);
+      assert.match(html, /\/js\/reset-password\.js/);
+      assert.match(html, /\/css\/reset-password\.css/);
+
+      // Cleanup
+      await ForgotPasswordRequest.destroy({ where: { userId: userObj7.id } });
+      await User.destroy({ where: { email: userEmail7 } });
+      resetEmails.delete(userEmail7);
+    }
+  );
+
+  // ------------------------------------------------------------
+  // Test 8: The email template contains the secure reset URL, never the raw
+  //         token in any API response, and uses the expected subject
+  // ------------------------------------------------------------
+  await test(
+    "Test 8: Reset email template contains the clickable link",
+    async () => {
+      const { email: userEmail8, user: userObj8 } = await createTestUser(
+        "email8"
+      );
+      const { requestId, token, entry } = await requestReset(userEmail8);
+
+      assert.match(entry.resetUrl, /^http:\/\//);
+      assert.match(entry.resetUrl, /\/password\/reset\//);
+      assert.equal(entry.expiresInMinutes, 15);
+
+      const mail = mailService.buildPasswordResetEmail({
+        name: "Security Test",
+        resetUrl: entry.resetUrl,
+        expiresInMinutes: 15,
+      });
+      assert.equal(mail.subject, "Reset your Expense Tracker password");
+      assert.ok(mail.textContent.includes(entry.resetUrl));
+      assert.ok(mail.htmlContent.includes(`href="${entry.resetUrl}"`));
+      assert.ok(mail.htmlContent.includes("Reset my password"));
+      assert.ok(mail.textContent.includes("15 minutes"));
+
+      // The reset API response must not echo the token or request id.
+      const validResponse = await fetch(
+        `${baseUrl}/password/resetpassword/${requestId}?token=${encodeURIComponent(
+          token
+        )}`
+      );
+      const validBody = await readJson(validResponse);
+      assert.equal(validResponse.status, 200);
+      assert.ok(!JSON.stringify(validBody).includes(token));
+      assert.ok(!JSON.stringify(validBody).includes(requestId));
+
+      // Cleanup
+      await ForgotPasswordRequest.destroy({ where: { userId: userObj8.id } });
+      await User.destroy({ where: { email: userEmail8 } });
+      resetEmails.delete(userEmail8);
     }
   );
 
   console.log(`\n📊 Results: ${passed} passed, ${failed} failed`);
 
-  // Graceful shutdown
-  if (chrome) {
-    chrome.child.kill();
-    try {
-      fs.rmSync(chrome.userDataDir, { recursive: true, force: true });
-    } catch {
-      // Best effort.
-    }
-  }
   await new Promise((resolve) => server.close(resolve));
   await sequelize.close();
+
+  if (failed > 0) {
+    process.exitCode = 1;
+  }
 })().catch((error) => {
-  console.error("SECURITY AUDIT TESTS FAILED:", error && error.stack ? error.stack : error);
+  console.error(
+    "SECURITY TESTS FAILED:",
+    error && error.stack ? error.stack : error
+  );
   process.exitCode = 1;
-})();
+});

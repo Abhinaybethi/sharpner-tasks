@@ -86,6 +86,14 @@ async function migrateExistingSchema() {
     }
   );
 
+  // Older databases predate session invalidation. Add the version column
+  // non-destructively so password resets can invalidate old JWTs.
+  await addColumnIfMissing("users", "passwordVersion", {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 0,
+  });
+
   await addIndexIfMissing("users", TOTAL_EXPENSE_INDEX, [
     TOTAL_EXPENSE_COLUMN,
   ]);

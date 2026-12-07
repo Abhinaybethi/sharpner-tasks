@@ -71,6 +71,15 @@ app.get("/login", (request, response) => {
   response.sendFile(path.join(publicDirectory, "login.html"));
 });
 
+// HTML password-reset page reached from the emailed link. The page validates
+// the one-time token through /password/resetpassword/:requestId and never
+// receives the token from the server on this request.
+app.get("/password/reset/:requestId", (request, response) => {
+  response.set("Cache-Control", "no-store");
+  response.set("Referrer-Policy", "no-referrer");
+  response.sendFile(path.join(publicDirectory, "reset-password.html"));
+});
+
 // Protected dashboard. The HTML lives outside public/, and the route is
 // registered before static middleware, so direct static access cannot bypass
 // authentication.
