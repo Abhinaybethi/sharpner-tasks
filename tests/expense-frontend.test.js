@@ -62,8 +62,12 @@ test("monetary totals use integer paise instead of float accumulation", () => {
   assert.match(expenseScript, /Math\.round\(Number\(amount\) \* 100\)/);
 });
 
-test("expense script preserves existing rows after a successful add", () => {
-  assert.match(expenseScript, /renderExpenseTable\(\[data\.expense, \.\.\.expenses\]\)/);
+test("expense script reloads the first page from the server after a successful add", () => {
+  // The table is server-paginated, so a new expense is never spliced into a
+  // local array. The client reloads page 1, which both refreshes the
+  // pagination metadata and shows the newest expense.
+  assert.match(expenseScript, /await loadExpenses\(1\)/);
+  assert.doesNotMatch(expenseScript, /renderExpenseTable\(\[data\.expense, \.\.\.expenses\]\)/);
   assert.doesNotMatch(expenseScript, /const existing = \[\]/);
 });
 
@@ -100,6 +104,44 @@ test("dashboard exposes loading, empty, error and summary states", () => {
   assert.match(expenseHtml, /id="total-amount"/);
   assert.match(expenseHtml, /id="transaction-count"/);
   assert.match(expenseHtml, /id="user-name"/);
+});
+
+test("dashboard exposes a complete pagination control", () => {
+  for (const id of [
+    "pagination",
+    "pagination-status",
+    "pagination-total-count",
+    "pagination-controls",
+    "pagination-pages",
+    "pagination-first",
+    "pagination-prev",
+    "pagination-next",
+    "pagination-last",
+  ]) {
+    assert.match(expenseHtml, new RegExp(`id="${id}"`));
+  }
+
+  // The boundary buttons and the numbered pages are driven by the server
+  // metadata, and the active page is highlighted.
+  assert.match(expenseScript, /renderPagination/);
+  assert.match(expenseScript, /buildPageTokens/);
+  assert.match(expenseScript, /aria-current/, "active page is marked");
+  assert.match(expenseScript, /Showing \$\{firstRow\}–\$\{lastRow\} of \$\{totalExpenses\} expenses/);
+  assert.match(expenseScript, /paginationFirst\.disabled = busy \|\| onFirstPage/);
+  assert.match(expenseScript, /paginationNext\.disabled = busy \|\| onLastPage/);
+});
+
+test("page requests are guarded against duplicates and stale responses", () => {
+  assert.match(expenseScript, /AbortController/);
+  assert.match(expenseScript, /expenseRequestSequence/);
+  assert.match(expenseScript, /if \(requestId !== expenseRequestSequence\) return;/);
+});
+
+test("the page request asks the server for one page of ten rows", () => {
+  assert.match(expenseScript, /const PAGE_SIZE = 10;/);
+  assert.match(expenseScript, /EXPENSE_GET_ENDPOINT\}\?page=\$\{requestedPage\}&limit=\$\{PAGE_SIZE\}/);
+  // The reports view uses its own full-dataset endpoint.
+  assert.match(expenseScript, /const EXPENSE_REPORT_ENDPOINT = "\/expense\/report-expenses"/);
 });
 
 test("premium purchase UI uses the server price and Cashfree sandbox SDK", () => {

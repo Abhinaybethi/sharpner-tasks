@@ -15,6 +15,12 @@ const {
 const ALLOWED_CATEGORIES = new Set(ALLOWED_CATEGORY_LIST);
 const TOTAL_EXPENSE_TYPE = "DECIMAL(18,2)";
 
+// Pagination contract. The dashboard never asks for more than one page worth
+// of rows, and a client can never widen the window through the query string.
+const DEFAULT_PAGE_SIZE = 10;
+const MAX_PAGE_SIZE = 10;
+const MAX_PAGE_NUMBER = 1000000;
+
 /**
  * Locks the owner row before any expense row so every amount-changing request
  * acquires locks in the same order (users -> expenses). This consistent order
@@ -140,6 +146,139 @@ function toPublicExpense(expense) {
   };
 }
 
+/**
+ * Builds a controlled 400 error for an invalid pagination parameter. The
+ * status code lets the caller answer with a normal JSON error payload instead
+ * of an unhandled exception.
+ */
+function paginationError(message) {
+  const error = new Error(message);
+  error.statusCode = 400;
+  return error;
+}
+
+/**
+ * Parses and validates the pagination query parameters.
+ *
+ * Only plain base-10 integers are accepted. Negative values, zero, decimals,
+ * exponent notation, whitespace, empty values and repeated parameters are all
+ * rejected with a controlled error, so a malformed request can never turn into
+ * an "unlimited" record request.
+ */
+function parsePaginationQuery(query) {
+  const source = query || {};
+
+  let page = 1;
+  if (source.page !== undefined) {
+    const text = String(source.page);
+    if (!/^\d+$/.test(text)) {
+      throw paginationError(
+        "Invalid page number. Page must be a positive integer."
+      );
+    }
+    page = Number(text);
+    if (!Number.isSafeInteger(page) || page < 1) {
+      throw paginationError(
+        "Invalid page number. Page must be a positive integer."
+      );
+    }
+    if (page > MAX_PAGE_NUMBER) {
+      throw paginationError(
+        `Invalid page number. Page must be between 1 and ${MAX_PAGE_NUMBER}.`
+      );
+    }
+  }
+
+  let limit = DEFAULT_PAGE_SIZE;
+  if (source.limit !== undefined) {
+    const text = String(source.limit);
+    if (!/^\d+$/.test(text)) {
+      throw paginationError(
+        `Invalid limit. Limit must be an integer between 1 and ${MAX_PAGE_SIZE}.`
+      );
+    }
+    limit = Number(text);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
+      throw paginationError(
+        `Invalid limit. Limit must be between 1 and ${MAX_PAGE_SIZE}.`
+      );
+    }
+  }
+
+  return { page, limit };
+}
+
+/**
+ * Builds the dashboard summary from server-side aggregates over **all** of the
+ * authenticated user's expenses.
+ *
+ * The browser only ever receives one page of rows, so the total, the average
+ * and the top category can no longer be derived from the page. They are read
+ * from the database instead:
+ *   - `totalAmount`   -> users.total_expense, the exact value the premium
+ *     leaderboard already uses, so both screens always agree. It is read from
+ *     the authenticated user row and costs no extra query.
+ *   - `expenseTotal`  -> SUM(expenses.amount), an independent cross-check of
+ *     the stored total.
+ *   - `topCategory`   -> a single GROUP BY aggregate, not a per-row loop.
+ *
+ * One round trip, exact DECIMAL arithmetic, no N+1 access pattern.
+ */
+async function getExpenseSummary(userId, storedTotal, expenseCount) {
+  const rows = await sequelize.query(
+    `SELECT
+        CAST(COALESCE(t.total_amount, 0) AS ${TOTAL_EXPENSE_TYPE}) AS expense_total,
+        c.category AS top_category,
+        CAST(c.category_amount AS ${TOTAL_EXPENSE_TYPE}) AS top_category_amount,
+        COALESCE(c.category_count, 0) AS top_category_count
+       FROM (
+         SELECT CAST(COALESCE(SUM(amount), 0) AS ${TOTAL_EXPENSE_TYPE}) AS total_amount
+           FROM expenses
+          WHERE user_id = :userId
+       ) t
+       LEFT JOIN (
+         SELECT category,
+                SUM(amount) AS category_amount,
+                COUNT(*) AS category_count
+           FROM expenses
+          WHERE user_id = :userId
+          GROUP BY category
+          ORDER BY category_amount DESC, category ASC
+          LIMIT 1
+       ) c ON 1 = 1`,
+    {
+      replacements: { userId },
+      type: sequelize.QueryTypes.SELECT,
+    }
+  );
+
+  const row = rows[0] || {};
+  const count = Number(expenseCount) || 0;
+  const totalAmount = String(storedTotal || "0.00");
+  const expenseTotal = String(row.expense_total || "0.00");
+
+  // The average is derived from the SQL aggregate with the same two-decimal
+  // precision used everywhere else, so it is never a JavaScript float sum.
+  const averageAmount =
+    count > 0 ? (Number(expenseTotal) / count).toFixed(2) : "0.00";
+
+  const topCategory = row.top_category
+    ? {
+        category: String(row.top_category),
+        amount: String(row.top_category_amount || "0.00"),
+        count: Number(row.top_category_count || 0),
+      }
+    : null;
+
+  return {
+    totalAmount,
+    expenseTotal,
+    expenseCount: count,
+    averageAmount,
+    topCategory,
+  };
+}
+
 async function addExpense(request, response) {
   // Explicit allowlist. request.body is never spread into Sequelize.
   const { amount, description, category } = request.body || {};
@@ -198,8 +337,83 @@ async function addExpense(request, response) {
 async function getExpenses(request, response) {
   const userId = request.user.id;
 
+  let pagination;
   try {
-    // Ownership is enforced in the database query, not in the frontend.
+    pagination = parsePaginationQuery(request.query);
+  } catch (error) {
+    return response.status(400).json({ message: error.message });
+  }
+
+  const requestedPage = pagination.page;
+  const pageSize = pagination.limit;
+  const offset = (requestedPage - 1) * pageSize;
+
+  try {
+    // Ownership is enforced in the database query, not in the frontend, and
+    // only one page of rows is ever read from the table.
+    const { count, rows } = await Expense.findAndCountAll({
+      where: { userId },
+      order: [["createdAt", "DESC"], ["id", "DESC"]],
+      attributes: ["id", "amount", "description", "category", "createdAt"],
+      limit: pageSize,
+      offset,
+    });
+
+    const totalExpenses = Number(count) || 0;
+    // An account without expenses still has one (empty) page so the client
+    // always receives a valid, navigable currentPage.
+    const totalPages = Math.max(1, Math.ceil(totalExpenses / pageSize));
+    // A page beyond the end is clamped to the last valid page instead of
+    // failing, so the response contract always describes real data.
+    const currentPage = Math.min(requestedPage, totalPages);
+
+    let pageRows = rows;
+    if (currentPage !== requestedPage) {
+      pageRows = await Expense.findAll({
+        where: { userId },
+        order: [["createdAt", "DESC"], ["id", "DESC"]],
+        attributes: ["id", "amount", "description", "category", "createdAt"],
+        limit: pageSize,
+        offset: (currentPage - 1) * pageSize,
+      });
+    }
+
+    const summary = await getExpenseSummary(
+      userId,
+      request.user.totalExpense,
+      totalExpenses
+    );
+
+    return response.status(200).json({
+      message: "Expenses retrieved successfully.",
+      expenses: pageRows.map(toPublicExpense),
+      currentPage,
+      pageSize,
+      totalExpenses,
+      totalPages,
+      hasNextPage: currentPage < totalPages,
+      hasPreviousPage: currentPage > 1,
+      summary,
+    });
+  } catch (error) {
+    console.error("Get expenses request failed:", error.name);
+    return response.status(500).json({ message: "Unexpected server error." });
+  }
+}
+
+/**
+ * Full-dataset endpoint used by the Premium Reports view.
+ *
+ * The reports panel shows period totals, a category breakdown and a
+ * transaction list, so it needs every row of the period instead of one page.
+ * It is a separate, explicitly named endpoint rather than a `limit` override
+ * on the paginated endpoint, which keeps the table endpoint strictly bounded.
+ * Ownership still comes from the verified JWT only.
+ */
+async function getReportExpenses(request, response) {
+  const userId = request.user.id;
+
+  try {
     const expenses = await Expense.findAll({
       where: { userId },
       order: [["createdAt", "DESC"], ["id", "DESC"]],
@@ -211,7 +425,7 @@ async function getExpenses(request, response) {
       expenses: expenses.map(toPublicExpense),
     });
   } catch (error) {
-    console.error("Get expenses request failed:", error.name);
+    console.error("Get report expenses request failed:", error.name);
     return response.status(500).json({ message: "Unexpected server error." });
   }
 }
@@ -470,6 +684,7 @@ async function patchExpense(request, response) {
 module.exports = {
   addExpense,
   getExpenses,
+  getReportExpenses,
   deleteExpense,
   updateExpense,
   patchExpense,
@@ -479,4 +694,7 @@ module.exports = {
   validateAmount,
   validateDescription,
   validateCategory,
+  parsePaginationQuery,
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
 };

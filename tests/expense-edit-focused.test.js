@@ -500,9 +500,28 @@ test("Test 5: updated expense persists and the total is recalculated", async () 
   assert.equal(Number(stored.amount), 350);
   assert.equal(stored.description, "Cafe with friends");
 
-  const { frontend, fake } = loadExpenseFrontend();
-  frontend.renderExpenseTable(refreshed.expenses);
+  // The server summary describes **all** expenses of the authenticated user,
+  // never only the rows that happen to be on the current page.
+  const dbTotal = await Expense.sum("amount", {
+    where: { userId: stored.userId },
+  });
+  assert.equal(Number(refreshed.summary.totalAmount), Number(dbTotal));
+  assert.equal(Number(refreshed.summary.expenseTotal), Number(dbTotal));
+  assert.equal(refreshed.summary.expenseCount, 2);
 
+  const { frontend, fake } = loadExpenseFrontend();
+
+  // Rendering the table alone must not touch the dashboard totals: one page of
+  // rows is not the whole dataset.
+  frontend.renderExpenseTable(refreshed.expenses);
+  assert.equal(fake.document.getElementById("total-amount").textContent, "");
+  assert.equal(
+    fake.document.getElementById("transaction-count").textContent,
+    ""
+  );
+
+  // The server summary is what drives the displayed total and the count.
+  frontend.renderSummary(refreshed.summary);
   assert.equal(
     fake.document.getElementById("total-amount").textContent,
     "₹450.00"

@@ -1,8 +1,11 @@
 # Expense Tracker — Live End-to-End Verification Report
 
-- **Date:** 2026-12-06 → 2026-12-07 (final acceptance run on 2026-12-07)
+- **Date:** 2026-12-06 → 2026-12-07 (final acceptance run on 2026-12-07; the
+  server-side pagination assignment was verified on 2026-12-07 and is recorded in §8)
 - **Application:** `expense-tracker` (Node.js/Express + Sequelize/MySQL + local MiniLM)
 - **Server under test:** `http://localhost:3000` (`npm start`), PID 2568, started 2026-12-07 15:11:13 local, still `LISTENING` on `0.0.0.0:3000` and `[::]:3000` at report time
+- **Pagination QA server:** `http://localhost:3300` (same application, relaxed rate limits
+  supplied through environment variables only; `.env` and the production defaults untouched)
 - **Database:** MySQL 8.0.46, schema `expense_tracker`
 - **Payments environment:** Cashfree **SANDBOX** only (`environment: SANDBOX`)
 - **Mail transport:** Brevo transactional API (`MAIL_TRANSPORT=brevo`) with a real API key from `.env`
@@ -16,6 +19,8 @@ completed are marked `BLOCKED` or `NOT IMPLEMENTED` rather than being reported a
 
 ## 1. Result summary
 
+**Assignment 1 — password recovery and full E2E verification** (§2–§13):
+
 | Suite | Checks | Result |
 |---|---|---|
 | `qa_crud` — signup/login/CRUD/isolation/validation/logout | 45 | 45 / 45 PASS |
@@ -27,10 +32,22 @@ completed are marked `BLOCKED` or `NOT IMPLEMENTED` rather than being reported a
 | `qa_final` — smoke test on the final code (premium user, MiniLM, data intact) | 8 | 8 / 8 PASS |
 | **Total automated checks** | **107** | **107 / 107 PASS** |
 
+**Assignment 2 — server-side expense pagination** (§8):
+
+| Suite | Checks | Result |
+|---|---|---|
+| `qa_pagination` — API metadata, navigation, validation, isolation, performance, DB consistency | 11 | 11 / 11 PASS |
+| `qa_pagination_browser_crud` — real-browser add/edit/delete with pagination | 6 | 6 / 6 PASS |
+| `qa_pagination_browser_regression` — real-browser feature regression (totals, premium, MiniLM, insights, password recovery) | 11 | 11 / 11 PASS |
+| **Total automated checks** | **28** | **28 / 28 PASS** |
+
 **Focused security tests:** `node --test tests/forgotPassword-security.test.js` → **8 passed,
 0 failed** (anti-enumeration, token validity/expiry, reset + session invalidation, reuse
 prevention, wrong token + transaction commit, confirmation mismatch, HTML reset page served,
 reset email template contains the clickable link).
+
+**Focused pagination tests:** `node --test tests/expense-frontend.test.js` → **13 passed,
+0 failed**; `node --test tests/expense-edit-focused.test.js` → **5 passed, 0 failed**.
 
 Additional live checks outside the 107 (all performed in the real Chromium browser against
 `localhost:3000`):
@@ -44,7 +61,7 @@ Additional live checks outside the 107 (all performed in the real Chromium brows
 - **Real Cashfree SANDBOX checkout** completed in the browser (test card → Cashfree
   Simulator → OTP `111000` → `SUCCESS` → server-side verification → premium activated).
 
-Fixed defects found during verification: **7 root causes across 10 files** (details in §9).
+Fixed defects found during verification: **7 root causes across 10 files** (details in §10).
 
 Remaining `NOT IMPLEMENTED` (intentionally out of scope, no code change): **signup e-mail
 verification**. No `BLOCKED` items remain.
@@ -125,7 +142,7 @@ noise is listed separately in §3.3.
 
 | # | Step | Evidence | Result |
 |---|---|---|---|
-| 1 | "Buy Premium Membership ₹499.00" button | Visible on the dashboard after the fix in §9.7 | PASS |
+| 1 | "Buy Premium Membership ₹499.00" button | Visible on the dashboard after the fix in §10.7 | PASS |
 | 2 | Create order | `POST /api/premium/orders` → HTTP 201 (Cashfree order `1483400686494841856`, local order id 113) | PASS |
 | 3 | Cashfree checkout opens | SDK loaded `https://sdk.cashfree.com/js/v3/…`; checkout frame `https://sandbox.cashfree.com/checkout/payment-method/card` rendered (merchant `testMerchantName`, amount ₹499, phone `+91 9999999999`, card/netbanking/wallet/EMI options) | PASS |
 | 4 | Card entry | Sandbox test card `4706 1312 1121 2123` (auto-filled via the checkout's "Use" button), expiry `12/32`, CVV `123`, holder "Test" | PASS |
@@ -261,7 +278,208 @@ default limits were verified on a separate server:
 
 ---
 
-## 8. Blocked / not implemented
+## 8. Server-side expense pagination (assignment: "Paginating the Expenses")
+
+- **Date:** 2026-12-07
+- **Base commit:** `3239941` (`feat: complete password recovery and verify full application workflows`)
+- **Servers under test:** `http://localhost:3000` (the real app, `npm start`) for the
+  browser scenarios, and `http://localhost:3300` (the same app with relaxed rate
+  limits via environment variables only) for the API-level scenarios
+- **QA accounts:** dedicated throwaway accounts (`qa.page.*@example.test`,
+  `qa.pagination.crud.*@mailinator.com`); no personal account or data was touched
+
+### 8.1 Backend
+
+| Concern | Implementation |
+|---|---|
+| Bounded read | `Expense.findAndCountAll({ where: { userId }, order: [["createdAt","DESC"],["id","DESC"]], limit, offset })` — one page of rows, never a fetch-all-and-slice |
+| Page size | `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 10`, `MAX_PAGE_NUMBER = 1000000` (`controllers/expense.js`) |
+| Parameter validation | Only plain base-10 integers are accepted (`/^\d+$/`). Zero, negative, decimal, exponent, whitespace, empty and repeated parameters are rejected with a controlled `400` |
+| Ownership | Taken only from the verified JWT (`request.user.id`); a `userId` in the query string or body is ignored |
+| Ordering | `created_at DESC, id DESC` — deterministic, so a row never jumps between pages |
+| N+1 | None. The page rows, the row count, the stored total, the `SUM(amount)` cross-check and the top category are produced by 3 statements total (rows + count, one aggregate query, plus the user row already loaded by `authenticate`) |
+| Schema | Composite index `expenses_user_created_at_id` on `(user_id, created_at, id)` — declared on the model and created by a non-destructive `addIndexIfMissing` startup migration. `EXPLAIN` changed from `Using filesort` to `Backward index scan` |
+
+The dashboard summary is computed from **all** expenses, not from the current
+page: `totalAmount` is the stored `users.total_expense` (the same value the
+premium leaderboard already reads, so the two screens can never disagree),
+`expenseTotal` is an independent `SUM(expenses.amount)` cross-check,
+`expenseCount` is the row count, and `averageAmount` / `topCategory` come from a
+single `GROUP BY category` derived-table query. The browser never downloads the
+whole dataset to compute a total.
+
+The Premium Reports view needs the complete dataset, so it uses a separate,
+explicitly named authenticated endpoint `GET /expense/report-expenses` (the same
+payload the unpaginated `GET /expense/get-expenses` used to return). The table
+endpoint stays strictly bounded.
+
+### 8.2 API request / response (actual, captured from the running server)
+
+Request:
+
+```text
+GET /expense/get-expenses?page=1 HTTP/1.1
+Cookie: token=<JWT>
+```
+
+Response — `HTTP 200` (rows truncated here for readability; the real body holds
+10 rows):
+
+```json
+{
+  "message": "Expenses retrieved successfully.",
+  "expenses": [
+    {
+      "id": 426,
+      "amount": 124,
+      "description": "QA25 expense 025",
+      "category": "Healthcare",
+      "date": "2026-12-07T11:09:51.000Z"
+    }
+  ],
+  "currentPage": 1,
+  "pageSize": 10,
+  "totalExpenses": 25,
+  "totalPages": 3,
+  "hasNextPage": true,
+  "hasPreviousPage": false,
+  "summary": {
+    "totalAmount": "2800.00",
+    "expenseTotal": "2800.00",
+    "expenseCount": 25,
+    "averageAmount": "112.00",
+    "topCategory": { "category": "Healthcare", "amount": "570.00", "count": 5 }
+  }
+}
+```
+
+Out-of-range page is clamped to the last valid page (rows are re-read at the
+clamped offset):
+
+```text
+GET /expense/get-expenses?page=999  ->  HTTP 200
+{"message":"Expenses retrieved successfully.","expenses":[ …5 rows… ],
+ "currentPage":3,"pageSize":10,"totalExpenses":25,"totalPages":3,
+ "hasNextPage":false,"hasPreviousPage":true,"summary":{ … }}
+```
+
+Malformed input is rejected with a controlled error:
+
+```text
+GET /expense/get-expenses?page=1.5   ->  HTTP 400
+{"message":"Invalid page number. Page must be a positive integer."}
+
+GET /expense/get-expenses?limit=1000 ->  HTTP 400
+{"message":"Invalid limit. Limit must be between 1 and 10."}
+```
+
+### 8.3 Five focused scenarios
+
+| # | Scenario | Observed | Result |
+|---|---|---|---|
+| 1 | **First page + metadata** | Page 1 of 25 expenses returns exactly 10 rows with `currentPage=1`, `pageSize=10`, `totalExpenses=25`, `totalPages=3`, `hasNextPage=true`, `hasPreviousPage=false`. `summary` covers all 25 expenses (₹2800.00), not the 10 rows on screen | PASS |
+| 2 | **Page navigation** | Page 2 → 10 rows, page 3 → 5 rows. The 25 IDs across the three pages are unique and gap-free, and the paged rows match the full database ordering `created_at DESC, id DESC` exactly (25/25 rows compared) | PASS |
+| 3 | **CRUD integration (real browser)** | **Add** → back to page 1, `Showing 1–10 of 26 expenses`, count 26, total ₹3300.50, new row first. **Edit** on page 2 → stays on page 2, `Showing 11–20 of 26 expenses`, total ₹4185.49. **Delete** of the last row of the last page → falls back to the previous valid page (`Showing 11–20 of 20 expenses`); deleting further falls back again down to `Showing 1–10 of 10 expenses`. **0 console errors, 0 uncaught exceptions** (16 native confirm dialogs auto-accepted) | PASS |
+| 4 | **Validation and isolation** | 16 invalid values rejected with `400`: `page=0`, `page=-1`, `page=1.5`, `page=abc`, `page=` (empty), `page=1e3`, `page=2.0`, `page=-0`, `page=NaN`, repeated `?page=1&page=2`, `limit=0`, `limit=-5`, `limit=1.5`, `limit=abc`, `limit=1000`, `limit=` (empty). `page=999` → clamped to page 3; `page=1000001` → `400`. Empty list → `expenses=0, totalExpenses=0, currentPage=1, totalPages=1, hasNextPage=false`. Unauthenticated → `401`. Cross-user: user B sees 0 rows, and update/delete of user A's expense → `404` | PASS |
+| 5 | **Feature regression (real browser)** | Dashboard total ₹16300.00 / 103 expenses matches the database exactly while the table shows 10 rows across 11 pages. Premium button `Buy Premium Membership ₹499.00` still renders. MiniLM still `AI Online · MiniLM`. `GET /ai/insights` → `totalExpenses=16300`, `transactionCount=103`, category breakdown sums to 16300. MiniLM Smart Add extracted amount `450` / category `Food` (`AI Suggested` badge) and created the expense (count 104, total ₹16750.00). Forgot-password → `200`; reset-password page renders its form; invalid reset token → `404`. Premium leaderboard → `200`, 126 rows rendered, own row rank 9 `totalAmount=1950` == dashboard total ₹1950.00 == DB total. **0 console errors, 0 uncaught exceptions** | PASS |
+
+**5 / 5 PASS.**
+
+Focused repository test suites (run individually, not as a full regression sweep):
+
+```text
+node --test tests/expense-frontend.test.js    ->  tests 13 | pass 13 | fail 0
+node --test tests/expense-edit-focused.test.js ->  tests  5 | pass  5 | fail 0
+```
+
+`tests/expense-edit-focused.test.js` Test 5 was updated because it encoded the
+**old** contract (the table render recomputing the total from the page rows).
+The new contract is asserted instead: rendering the table must not touch the
+dashboard totals, and `renderSummary(summary)` must display the server-side
+total (₹450.00) and count (2). The same file also fixed a pre-existing failing
+assertion in `tests/expense-frontend.test.js` (`categoryList.innerHTML = ""` →
+`categoryList.replaceChildren()`), which was already red at the base commit
+(`tests 10 | pass 9 | fail 1`).
+
+### 8.4 Performance — before vs after (100 expenses)
+
+Measured on a dedicated QA account with exactly **100 expenses**
+(`qa.page.perf.…@example.test`, id 438, total ₹14950.00). 15 HTTP iterations
+and 20 database samples per variant, taken on the same server.
+
+| Metric | Before (unpaginated) | After (paginated) | Change |
+|---|---|---|---|
+| Endpoint | `GET /expense/report-expenses` (identical payload to the old unpaginated `GET /expense/get-expenses`) | `GET /expense/get-expenses?page=1&limit=10` | — |
+| Records returned | 100 | 10 | **−90 %** |
+| Response size | 11 399 bytes | 1 479 bytes | **−87.03 %** (−9 920 bytes) |
+| API time (median) | 7 ms | 8 ms | **+1 ms** |
+| API time (p95) | 14 ms | 17 ms | +3 ms |
+| API time (min / max) | 6 ms / 14 ms | 7 ms / 17 ms | — |
+| DB query time (median) | 2.12 ms | 2.14 ms | +0.02 ms |
+| DB query time (p95) | 4.40 ms | 2.94 ms | −1.46 ms |
+
+The response is 87 % smaller because only ten rows are transferred and
+serialized. **The API is about 1 ms slower, not faster**: the paginated request
+also runs the `COUNT(*)` and the summary aggregate. No speed-up is claimed.
+
+### 8.5 Database consistency verification
+
+After every run, `users.total_expense` was compared with
+`SUM(expenses.amount)` per user:
+
+| User | Rows | Stored `users.total_expense` | `SUM(expenses.amount)` | Result |
+|---|---|---|---|---|
+| 436 (`qa.page.a…`) | 25 | 2800.00 | 2800.00 | consistent |
+| 438 (`qa.page.perf…`) | 100 | 14950.00 | 14950.00 | consistent |
+
+The browser dashboard total was additionally compared with the same database
+value during the regression run (₹16300.00 / 103 rows) and the premium
+leaderboard row was compared with the dashboard total (1950.00 == 1950.00) —
+all equal.
+
+### 8.6 Files modified
+
+```
+ M config/database.js              (addIndexIfMissing migration for expenses_user_created_at_id)
+ M controllers/expense.js          (parsePaginationQuery, getExpenseSummary, paginated getExpenses, getReportExpenses)
+ M middleware/authenticate.js      (user attributes now include total_expense)
+ M models/expense.js               (composite index declaration)
+ M public/css/expense.css          (pagination bar, loading spinner, mobile rules)
+ M public/js/expense.js            (pagination state, loadExpenses, renderPagination, renderSummary, CRUD reloads, lazy report load)
+ M routes/expense.js               (GET /report-expenses)
+ M views/expense.html              (pagination footer markup)
+ M tests/expense-frontend.test.js  (pagination source assertions + innerHTML fix)
+ M tests/expense-edit-focused.test.js (Test 5 updated to the server-summary contract)
+ M README.md                       (pagination documentation)
+ M E2E_VERIFICATION_REPORT.md      (this section)
+?? docs/screenshots/               (4 real pagination screenshots)
+```
+
+No new dependency was added (`package.json` unchanged). No database reset was
+performed. `.env` was not modified and is git-ignored.
+
+### 8.7 Screenshots (real Chrome, 0 console errors)
+
+| File | Content |
+|---|---|
+| `docs/screenshots/pagination-page-1-first.png` | First page — `Showing 1–10 of 25 expenses`, First/Previous disabled, page `1` highlighted |
+| `docs/screenshots/pagination-page-2-middle.png` | Middle page — `Showing 11–20 of 25 expenses`, page `2` highlighted |
+| `docs/screenshots/pagination-page-3-last.png` | Last page — `Showing 21–25 of 25 expenses`, Next/Last disabled |
+| `docs/screenshots/pagination-mobile-390.png` | 390 px viewport — the control wraps onto a second row instead of overflowing |
+
+### 8.8 Blockers
+
+**None.** No `BLOCKED` item remains for the pagination assignment.
+
+Known limitation (not a blocker, documented in the README): the Premium Reports
+view still needs the complete dataset and therefore uses
+`GET /expense/report-expenses`. It is loaded lazily when the reports panel is
+opened, so the dashboard table never downloads the whole set, but a user with a
+very large history will still download it at that moment.
+
+---
+
+## 9. Blocked / not implemented
 
 **No blocked items remain.** The two previously blocked capabilities are now implemented and
 verified (§3.2, §5):
@@ -288,7 +506,7 @@ git-ignored and was not committed.
 
 ---
 
-## 9. Defects found and fixed during verification
+## 10. Defects found and fixed during verification
 
 All fixes are minimal and limited to confirmed defects surfaced by real execution.
 
@@ -343,7 +561,7 @@ All fixes are minimal and limited to confirmed defects surfaced by real executio
 
 ---
 
-## 10. Files modified
+## 11. Files modified (password-recovery assignment)
 
 ```
  M app.js                                 (reset page route, no-store/no-referrer)
@@ -364,7 +582,7 @@ committed and contains no new secrets.
 
 ---
 
-## 11. Notes on test hygiene
+## 12. Notes on test hygiene
 
 - Throwaway QA data was created only in dedicated `*@example.test` / `*@mailinator.com`
   accounts; temporary debug scripts and logs live outside the repository.
@@ -379,7 +597,7 @@ committed and contains no new secrets.
 
 ---
 
-## 12. Git status at report time
+## 13. Git status at report time (password-recovery assignment)
 
 ```
  M app.js

@@ -45,7 +45,17 @@ async function authenticate(request, response, next) {
 
   try {
     const user = await User.findByPk(userId, {
-      attributes: ["id", "name", "email", "isPremium", "passwordVersion"],
+      // `totalExpense` is the authoritative stored total that the leaderboard
+      // already uses. It is selected here so the paginated dashboard can show
+      // the complete total without loading every expense into the browser.
+      attributes: [
+        "id",
+        "name",
+        "email",
+        "isPremium",
+        "passwordVersion",
+        "totalExpense",
+      ],
     });
 
     if (!user) {

@@ -26,6 +26,11 @@ fallback keeps the app working if the model cannot load.
 - Login with bcrypt password verification and a signed JWT.
 - Protected expense dashboard served outside the public static directory.
 - Add, list, and delete expenses through authenticated REST APIs.
+- **Server-side pagination** of the expense table: 10 rows per page, `page`/`limit`
+  query parameters with controlled validation, a First/Previous/numbered/
+  Next/Last control with ellipses, and a `Showing X–Y of Z expenses` range label.
+  The dashboard total, the average, the top category, the premium leaderboard and
+  the AI insights are computed from **all** expenses, never from one page.
 - Server-priced **Buy Premium Membership** button, persistent premium badge, and
   the **You are a premium user now** headline after verified activation.
 - Premium-only **User leaderboard** ranked by each user's total expenses.
@@ -75,18 +80,20 @@ and `public/css/login.css`:
 
 - The navbar uses a royal-blue-to-cyan gradient; cards sit on a clean
   white/light-blue canvas with radial gradient accents.
-- The dashboard shows four summary cards. Average and top-category values are
-  calculated in the browser from the already-loaded expense list; totals remain
-  authoritative from MySQL/API responses.
+- The dashboard shows four summary cards. The total, the transaction count, the
+  average and the top category are rendered from the **server-side summary**
+  (`summary` in the paginated response), which aggregates every expense of the
+  user in SQL. They are never derived from the ten rows of the current page.
+  Totals remain authoritative from MySQL/API responses.
 - The add form is reused as the edit dialog: `setEditMode()` toggles
   `body.is-editing-expense`, a backdrop, a close button, Escape handling, and a
   fixed-position panel without duplicating form IDs.
 - The leaderboard renders rank badges, avatars, accessible progress bars, and a
   highlighted current-user row while reading the same single `users` query.
 - Breakpoints at 1120 px, 960 px, and 640 px convert the dashboard to one
-  column; below 640 px expense rows become labelled cards and the leaderboard
-  becomes a compact list. Focus-visible states and reduced-motion handling are
-  included.
+  column; below 640 px expense rows become labelled cards, the pagination bar
+  wraps onto two lines, and the leaderboard becomes a compact list.
+  Focus-visible states and reduced-motion handling are included.
 
 ## Technology stack
 
@@ -188,6 +195,11 @@ expense-tracker/
 │   └── user.js
 ├── docs/
 │   ├── payment-integration.md
+│   ├── screenshots/
+│   │   ├── pagination-mobile-390.png
+│   │   ├── pagination-page-1-first.png
+│   │   ├── pagination-page-2-middle.png
+│   │   └── pagination-page-3-last.png
 │   └── user-authentication.md
 ├── middleware/
 │   ├── authenticate.js
@@ -563,8 +575,92 @@ Description rules: required after trimming, at most 255 characters.
 
 #### `GET /expense/get-expenses`
 
-Returns only the authenticated user's expenses, newest first. A user with no
-expenses receives `{ "expenses": [] }`.
+Returns **one page** of the authenticated user's expenses, newest first, together
+with the pagination metadata and a summary of **all** of the user's expenses.
+
+Query parameters:
+
+| Parameter | Type | Default | Allowed | Meaning |
+|---|---|---|---|---|
+| `page` | integer | `1` | `1` … `1000000` | 1-based page number |
+| `limit` | integer | `10` | `1` … `10` | Rows per page (capped at 10) |
+
+Only plain base-10 integers are accepted. `page=0`, `page=-1`, `page=1.5`,
+`page=abc`, `page=`, `page=1e3`, `page=2.0`, `page=-0`, `page=NaN`, a repeated
+`?page=1&page=2`, `limit=0`, `limit=-5`, `limit=1.5`, `limit=abc`,
+`limit=1000` and `limit=` are all rejected with `400` and a controlled message,
+so a malformed request can never become an unlimited record request:
+
+```json
+{ "message": "Invalid page number. Page must be a positive integer." }
+```
+
+```json
+{ "message": "Invalid limit. Limit must be between 1 and 10." }
+```
+
+A page **beyond the last page is clamped** to the last valid page (the rows are
+re-read at the clamped offset), so the response always describes real data.
+A page above `1000000` is rejected with `400` instead of being turned into a
+huge offset.
+
+Real response (page 1 of 25 expenses, truncated for readability):
+
+```json
+{
+  "message": "Expenses retrieved successfully.",
+  "expenses": [
+    {
+      "id": 426,
+      "amount": 124,
+      "description": "QA25 expense 025",
+      "category": "Healthcare",
+      "date": "2026-12-07T11:09:51.000Z"
+    }
+  ],
+  "currentPage": 1,
+  "pageSize": 10,
+  "totalExpenses": 25,
+  "totalPages": 3,
+  "hasNextPage": true,
+  "hasPreviousPage": false,
+  "summary": {
+    "totalAmount": "2800.00",
+    "expenseTotal": "2800.00",
+    "expenseCount": 25,
+    "averageAmount": "112.00",
+    "topCategory": { "category": "Healthcare", "amount": "570.00", "count": 5 }
+  }
+}
+```
+
+- `expenses` — only the rows of the requested page, ordered
+  `created_at DESC, id DESC` for a deterministic order.
+- `currentPage`, `pageSize`, `totalExpenses`, `totalPages` — the pagination
+  metadata. `totalPages` is at least `1`, so an account without expenses still
+  has a valid, navigable page.
+- `hasNextPage`, `hasPreviousPage` — whether the neighbouring pages exist.
+- `summary` — aggregates over **all** expenses of the authenticated user:
+  `totalAmount` is the stored `users.total_expense` (the same value the premium
+  leaderboard uses), `expenseTotal` is an independent `SUM(expenses.amount)`
+  cross-check, `expenseCount` is the row count, and `averageAmount` /
+  `topCategory` come from one `GROUP BY category` aggregate query. No total is
+  ever derived from the rows of the current page.
+
+Ownership comes only from the verified JWT; a `userId` in the query string or
+the body is ignored. An unauthenticated request receives `401`.
+
+#### `GET /expense/report-expenses`
+
+Authenticated. Returns the **complete** expense list of the authenticated user
+(the same payload the unpaginated `GET /expense/get-expenses` used to return).
+
+This is a separate, explicitly named endpoint rather than a `limit` override on
+the paginated endpoint, which keeps the table endpoint strictly bounded. It is
+used by the Premium Reports view, which needs period totals, a category
+breakdown and a full transaction list. The dashboard loads it lazily, only when
+the reports panel is opened, so the browser never downloads the whole dataset
+just to render the table.
 
 #### `DELETE /expense/delete-expense/:id`
 
@@ -936,6 +1032,14 @@ server cannot accept expense writes during the backfill. A separate
 | `created_at` | DATETIME | NOT NULL |
 | `updated_at` | DATETIME | NOT NULL |
 
+The composite index `expenses_user_created_at_id` on
+`(user_id, created_at, id)` matches the paginated query exactly — the owner
+filter plus the deterministic `created_at DESC, id DESC` ordering. It is
+declared on the model and created by a non-destructive startup migration only
+when it is missing, so an existing database is upgraded in place without
+recreating the table. With that index the plan for the paginated read is a
+**Backward index scan** instead of a filesort.
+
 ### `orders`
 
 | Column | Type | Constraints |
@@ -1015,7 +1119,7 @@ cannot bypass authentication.
 
 1. The user logs in and is redirected to `/expense/dashboard`.
 2. The dashboard fetches `/api/me` for the greeting, rotates the CSRF token, and
-   calls `GET /expense/get-expenses`.
+   calls `GET /expense/get-expenses?page=1`.
 3. Expenses are rendered with safe `textContent` DOM nodes. No user-generated
    description is inserted with `innerHTML`.
 4. Typing a description asks the AI for a category after a 600 ms debounce. The
@@ -1046,6 +1150,29 @@ cannot bypass authentication.
     without JavaScript floating-point math. The same operations invalidate that
     user's cached AI insights.
 12. A `401` shows a session-expired message and redirects to login.
+
+### Pagination behaviour
+
+- The table is server-paginated. The browser never downloads more than one page
+  of rows, and the page is fetched again from the server instead of being
+  spliced into a local array.
+- The pagination bar shows **First**, **Previous**, the page numbers with
+  ellipses for long ranges, **Next** and **Last**, plus a
+  `Showing X–Y of Z expenses` range label and the total expense count.
+  The active page is highlighted, and the unavailable directions are disabled.
+- Each page request is guarded by an `AbortController` and a request sequence
+  number, so a slow response can never overwrite a newer one and no duplicate
+  request is sent. The pagination controls are disabled while a page is loading.
+- **Add** returns to page 1 so the newest expense is visible, and the
+  pagination metadata is refreshed.
+- **Edit** stays on the current page and refreshes that page.
+- **Delete** refreshes the current page. When the last row of the last page is
+  deleted, the server clamps the page to the previous valid page and the
+  browser follows the server-reported `currentPage`, so the table never shows an
+  empty page. When every expense is deleted, the empty state is shown.
+- The dashboard total, the transaction count, the average and the top category
+  come from the server-side `summary` and always describe **all** expenses.
+
 
 ## Security controls
 
@@ -1083,10 +1210,14 @@ cannot bypass authentication.
 - `.env` is ignored; `.env.example` contains only placeholders.
 - Cashfree production mode is rejected by configuration validation.
 
-## Reporting frontend (frontend-only)
+## Reporting frontend
 
-A premium financial reports frontend has been added to the dashboard. This feature
-does not require any backend changes, database tables, or server-side file generation.
+A premium financial reports frontend has been added to the dashboard. It needs no
+database tables and no server-side file generation. Since the expense table
+became server-paginated, the reports view reads the complete dataset from the
+dedicated authenticated endpoint `GET /expense/report-expenses` (see
+[API endpoints](#expenses)) and loads it **lazily**, only when the reports panel
+is opened. The dashboard table itself never downloads the whole dataset.
 
 ### Features
 
@@ -1095,7 +1226,7 @@ does not require any backend changes, database tables, or server-side file gener
   see a locked state.
 - **Financial reports** — Daily, Weekly, and Monthly tabs with period navigation.
   Cards show Total Income, Total Expenses, and Net Balance (calculated from
-  client-side filtering of existing expense records). Category-wise breakdown and
+  client-side filtering of the full report dataset). Category-wise breakdown and
   a transaction table are also included.
 - **Download Report button** — Visible and enabled for premium users; disabled and
   locked for regular users. A frontend event handler is prepared for future backend
@@ -1132,6 +1263,8 @@ Screenshots captured:
   cards, category breakdown, transaction table, and Download Report button.
 - `public/js/expense.js` — Added report filtering logic (Daily/Weekly/Monthly),
   report data processing, DOM updates, premium status handling, and event handlers.
+  The reports data is now fetched from `GET /expense/report-expenses` when the
+  panel is opened.
 - `public/css/expense.css` — Added Report section styles, tab layouts, card styles,
   transaction table styling, Download Report button, and responsive design.
 
@@ -1328,6 +1461,68 @@ was deleted, the table dropped to one row, the displayed total changed to
 `₹30.00`, the transaction count changed to `1`, and the API and database agreed.
 The temporary verification user and its rows were removed afterwards.
 
+### Focused pagination tests (requires MySQL credentials in `.env`)
+
+```bash
+node --test tests/expense-frontend.test.js
+node --test tests/expense-edit-focused.test.js
+```
+
+`tests/expense-frontend.test.js` contains the frontend/source assertions for the
+pagination UI and the server-summary contract (13 tests, no database needed).
+`tests/expense-edit-focused.test.js` keeps the five focused Edit-Expense tests
+green against the new contract: the table render must **not** derive the total
+from the rows of one page, and `renderSummary(summary)` must display the
+server-side total and count.
+
+Actual result on 2026-12-07:
+
+```text
+node --test tests/expense-frontend.test.js
+tests 13
+pass 13
+fail 0
+
+node --test tests/expense-edit-focused.test.js
+tests 5
+pass 5
+fail 0
+```
+
+Five focused end-to-end scenarios were run against the running application
+(real Chrome over the DevTools Protocol plus API-level checks on an isolated QA
+server). All five passed:
+
+| # | Scenario | Result |
+|---|---|---|
+| 1 | **First page + metadata** — page 1 of 25 expenses returns exactly 10 rows with `currentPage`, `pageSize`, `totalExpenses`, `totalPages`, `hasNextPage`, `hasPreviousPage`, and a `summary` that covers all 25 expenses (₹2800.00), not the 10 rows on screen | PASS |
+| 2 | **Page navigation** — pages 2 and 3 return 10 and 5 rows; the 25 IDs across the three pages are unique and gap-free and match the database ordering `created_at DESC, id DESC` exactly | PASS |
+| 3 | **CRUD integration** — adding an expense returns to page 1 and refreshes the metadata (26 expenses, ₹3300.50); editing a row on page 2 stays on page 2 (₹4185.49); deleting the last row of the last page falls back to the previous valid page (`Showing 11–20 of 20 expenses`) and the fallback keeps working down to page 1 (`Showing 1–10 of 10 expenses`) | PASS |
+| 4 | **Validation and isolation** — 16 invalid `page`/`limit` values are rejected with `400`; `page=999` is clamped to the last page; `page=1000001` is rejected with `400`; an empty list returns one valid empty page; an unauthenticated request returns `401`; user B can neither read nor modify user A's expenses (`404` on update and delete) | PASS |
+| 5 | **Feature regression** — the dashboard total and count still cover all expenses, the premium button and price still render, MiniLM is still online, the AI insights still cover every expense, Smart Add still works, the forgot/reset-password flow still works, and the premium leaderboard still agrees with the dashboard total | PASS |
+
+Browser runs recorded **0 console errors** and **0 uncaught exceptions**.
+
+Performance was measured on a dedicated QA account with exactly 100 expenses
+(15 HTTP iterations and 20 database samples per variant):
+
+| Metric | Before (unpaginated) | After (paginated) | Change |
+|---|---|---|---|
+| Records returned | 100 | 10 | −90 % |
+| Response size | 11 399 bytes | 1 479 bytes | **−87.03 %** (−9 920 bytes) |
+| API time (median) | 7 ms | 8 ms | +1 ms |
+| DB query time (median) | 2.12 ms | 2.14 ms | +0.02 ms |
+
+The response is 87 % smaller because only ten rows are transferred and
+serialized. The API is about 1 ms slower because the paginated request also
+runs the `COUNT(*)` and the summary aggregate — that is the honest trade-off,
+and no improvement is claimed for the latency.
+
+Database consistency was verified after the runs:
+`users.total_expense == SUM(expenses.amount)` for every affected QA account
+(user 436: stored `2800.00` = summed `2800.00` over 25 rows; user 438: stored
+`14950.00` = summed `14950.00` over 100 rows).
+
 ### Full suite (requires MySQL credentials in `.env`)
 
 ```bash
@@ -1388,6 +1583,19 @@ temporary directory (`opencode/expense-ui-redesign` and
 `opencode/expense-ui-redesign-live`) during the run and are not committed. The
 source repository does not contain fabricated or placeholder screenshots.
 
+The pagination screenshots below **are** committed, because they are part of the
+pagination deliverable. They were captured from the running application in real
+Chrome (headless, via the DevTools Protocol) with **0 console errors** and **0
+uncaught exceptions**:
+
+| Screenshot | What it shows |
+|---|---|
+| [`docs/screenshots/pagination-page-1-first.png`](docs/screenshots/pagination-page-1-first.png) | First page — `Showing 1–10 of 25 expenses`, First/Previous disabled, active page `1` highlighted |
+| [`docs/screenshots/pagination-page-2-middle.png`](docs/screenshots/pagination-page-2-middle.png) | Middle page — `Showing 11–20 of 25 expenses`, active page `2` highlighted, First/Previous/Next/Last enabled |
+| [`docs/screenshots/pagination-page-3-last.png`](docs/screenshots/pagination-page-3-last.png) | Last page — `Showing 21–25 of 25 expenses`, Next/Last disabled |
+| [`docs/screenshots/pagination-mobile-390.png`](docs/screenshots/pagination-mobile-390.png) | The same control at a 390 px viewport — the buttons wrap onto a second row instead of overflowing |
+
+
 ### Videos
 
 The supplied YouTube links returned only titles/site metadata when fetched. The
@@ -1396,6 +1604,14 @@ is made that the videos were watched.
 
 ## Known limitations
 
+- The expense table is paginated with a fixed maximum of 10 rows per page.
+  `limit` is capped at 10, so a client cannot request an unbounded page.
+- The Premium Reports view needs the complete dataset and therefore uses the
+  separate `GET /expense/report-expenses` endpoint. That endpoint returns every
+  expense of the authenticated user; it is loaded lazily when the reports panel
+  is opened, but a user with a very large history will still download the whole
+  set at that moment. A server-side paginated reports table would be the next
+  step.
 - This assignment implements expense editing as the final CRUD operation.
   All add, view, edit, and delete functionality is complete.
 - Premium membership is a single lifetime flag. Expiry, renewals, plan tiers,

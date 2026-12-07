@@ -2,6 +2,9 @@
 
 const EXPENSE_ADD_ENDPOINT = "/expense/add-expense";
 const EXPENSE_GET_ENDPOINT = "/expense/get-expenses";
+// The Premium Reports view needs the complete dataset of the selected period,
+// so it uses its own endpoint instead of the paginated table endpoint.
+const EXPENSE_REPORT_ENDPOINT = "/expense/report-expenses";
 const EXPENSE_DELETE_ENDPOINT = (id) =>
   `/expense/delete-expense/${encodeURIComponent(id)}`;
 const EXPENSE_UPDATE_ENDPOINT = (id) =>
@@ -22,6 +25,8 @@ const AI_STATUS_ENDPOINT = "/ai/status";
 const AI_SUGGESTION_DELAY_MS = 600;
 const AI_SUGGESTION_CACHE_MAX = 60;
 const CASHFREE_JS_SDK_URL = "https://sdk.cashfree.com/js/v3/cashfree.js";
+// The dashboard table always asks for exactly one page of ten rows.
+const PAGE_SIZE = 10;
 
 const ALLOWED_CATEGORIES = [
   "Food",
@@ -38,8 +43,23 @@ const ALLOWED_CATEGORIES = [
 ];
 
 let csrfToken = null;
+// Only the rows of the currently displayed page live in the browser. The
+// complete financial totals come from the server-side summary instead.
 let expenses = [];
 let premiumConfig = null;
+
+// Pagination state. The server is the single source of truth for these
+// values; the client only mirrors what the last accepted response reported.
+let currentPage = 1;
+let totalPages = 1;
+let totalExpenses = 0;
+// True while a page request is in flight. Every pagination control is
+// blocked during that time so a rapid click cannot queue a second request.
+let paginationLoading = false;
+// Guards against duplicate and stale page requests: the newest request owns
+// the AbortController and the highest sequence number wins.
+let expenseRequestController = null;
+let expenseRequestSequence = 0;
 
 /** DOM elements (guarded so pure helpers can tested in Node). */
 const hasDom = typeof document !== "undefined";
@@ -57,7 +77,17 @@ const expenseFormSubtitle = byId("expense-form-subtitle");
 const status = byId("expense-status");
 const expenseTable = byId("expense-table");
 const tableBody = byId("expense-table-body");
+const tableLoading = byId("expense-table-loading");
 const emptyState = byId("empty-state");
+const pagination = byId("pagination");
+const paginationStatus = byId("pagination-status");
+const paginationTotalCount = byId("pagination-total-count");
+const paginationControls = byId("pagination-controls");
+const paginationPages = byId("pagination-pages");
+const paginationFirst = byId("pagination-first");
+const paginationPrev = byId("pagination-prev");
+const paginationNext = byId("pagination-next");
+const paginationLast = byId("pagination-last");
 const totalAmountEl = byId("total-amount");
 const transactionCountEl = byId("transaction-count");
 const userNameEl = byId("user-name");
@@ -953,47 +983,40 @@ function renderExpense(expense) {
   return row;
 }
 
-function updateSummary(currentExpenses) {
-  // Integer paise prevents floating-point drift in the displayed total.
-  const totalPaise = currentExpenses.reduce(
-    (sum, expense) => sum + toPaise(expense.amount),
-    0
-  );
-  const count = currentExpenses.length;
+/**
+ * Renders the dashboard summary from the server-side aggregates.
+ *
+ * The summary describes **all** expenses of the authenticated user, not the
+ * ten rows that happen to be on the current page, so the total, the
+ * transaction count, the average and the top category are never derived from
+ * a partial page.
+ */
+function renderSummary(summary) {
+  if (!summary) return;
 
-  totalAmountEl.textContent = formatCurrencyFromPaise(totalPaise);
-  transactionCountEl.textContent = String(count);
+  // Integer paise prevents floating-point drift in the displayed total.
+  const totalPaise = toPaise(summary.totalAmount);
+  const count = Number(summary.expenseCount) || 0;
+
+  if (totalAmountEl) {
+    totalAmountEl.textContent = formatCurrencyFromPaise(totalPaise);
+  }
+  if (transactionCountEl) {
+    transactionCountEl.textContent = String(count);
+  }
 
   if (averageAmountEl) {
     averageAmountEl.textContent = formatCurrencyFromPaise(
-      count === 0 ? 0 : Math.round(totalPaise / count)
+      toPaise(summary.averageAmount)
     );
   }
 
   if (topCategoryEl) {
-    const categoryTotals = new Map();
-    for (const expense of currentExpenses) {
-      const category =
-        typeof expense.category === "string" && expense.category.trim()
-          ? expense.category
-          : "Other";
-      const entry = categoryTotals.get(category) || { paise: 0, count: 0 };
-      entry.paise += toPaise(expense.amount);
-      entry.count += 1;
-      categoryTotals.set(category, entry);
-    }
-
-    let top = null;
-    for (const [category, entry] of categoryTotals) {
-      if (!top || entry.paise > top.paise) {
-        top = { category, ...entry };
-      }
-    }
-
+    const top = summary.topCategory || null;
     topCategoryEl.textContent = top ? top.category : "—";
     if (topCategoryMetaEl) {
       topCategoryMetaEl.textContent = top
-        ? `${formatCurrencyFromPaise(top.paise)} across ${top.count} ${
+        ? `${formatCurrencyFromPaise(toPaise(top.amount))} across ${top.count} ${
             top.count === 1 ? "expense" : "expenses"
           }`
         : "Add expenses to reveal your biggest category";
@@ -1062,7 +1085,9 @@ function renderCategoryBreakdown(breakdown) {
   }
 
   categoryList.hidden = false;
-  categoryList.innerHTML = "";
+  // The list is emptied with replaceChildren(), so no raw markup assignment
+  // is needed and nothing can be injected through a category name.
+  categoryList.replaceChildren();
 
   for (const [category, entry] of Array.from(breakdown.entries()).sort(
     (a, b) => b.paise - a.paise
@@ -1200,8 +1225,9 @@ function loadReportExpenses(tab) {
       break;
   }
 
-  // Fetch expenses from server
-  fetch(EXPENSE_GET_ENDPOINT, {
+  // Fetch the complete expense set for the report view. The table endpoint
+  // is paginated, so the reports panel uses its own dedicated endpoint.
+  fetch(EXPENSE_REPORT_ENDPOINT, {
     method: "GET",
     headers: {
       "Content-Type": "application/json",
@@ -1331,8 +1357,8 @@ function initializeReportPage() {
     tabs.forEach((tab) => {
       tab.addEventListener("click", () => {
         const targetTab = tab.dataset.tab;
-        loadReportExpenses(targetTab);
         activeReportTab = targetTab;
+        loadReportExpenses(targetTab);
       });
     });
   }
@@ -1349,9 +1375,10 @@ function initializeReportPage() {
     });
   }
 
-  // Initialize with daily view
+  // The default view. The data itself is fetched only when the reports panel
+  // is actually shown, so the dashboard never downloads the complete expense
+  // list just to render the paginated table.
   activeReportTab = "daily";
-  loadReportExpenses("daily");
 }
 
 /** Replace the transaction table with the supplied expense list. */
@@ -1372,18 +1399,203 @@ function renderExpenseTable(currentExpenses) {
   if (expenseTable) {
     expenseTable.classList.toggle("is-empty", expenses.length === 0);
   }
-
-  updateSummary(expenses);
 }
 
-async function loadExpenses() {
+/**
+ * Builds the compact page-number layout. Small page counts are listed in
+ * full; larger ones collapse the far ends into an ellipsis so the control
+ * stays narrow on a phone.
+ */
+function buildPageTokens(active, last) {
+  if (last <= 1) return [1];
+
+  if (last <= 7) {
+    return Array.from({ length: last }, (unused, index) => index + 1);
+  }
+
+  const tokens = [1];
+  const start = Math.max(2, active - 1);
+  const end = Math.min(last - 1, active + 1);
+
+  if (start > 2) {
+    tokens.push("ellipsis-start");
+  }
+  for (let page = start; page <= end; page += 1) {
+    tokens.push(page);
+  }
+  if (end < last - 1) {
+    tokens.push("ellipsis-end");
+  }
+  tokens.push(last);
+
+  return tokens;
+}
+
+/** Renders the page-number buttons (and ellipses) for the current state. */
+function renderPageNumbers() {
+  if (!paginationPages) return;
+
+  paginationPages.replaceChildren();
+
+  for (const token of buildPageTokens(currentPage, totalPages)) {
+    if (typeof token === "string") {
+      const ellipsis = document.createElement("span");
+      ellipsis.className = "pagination__ellipsis";
+      ellipsis.textContent = "…";
+      ellipsis.setAttribute("aria-hidden", "true");
+      paginationPages.appendChild(ellipsis);
+      continue;
+    }
+
+    const pageButton = document.createElement("button");
+    pageButton.type = "button";
+    pageButton.className = "pagination__page";
+    pageButton.textContent = String(token);
+    pageButton.dataset.page = String(token);
+    pageButton.setAttribute("aria-label", `Page ${token}`);
+
+    if (token === currentPage) {
+      pageButton.classList.add("is-active");
+      pageButton.setAttribute("aria-current", "page");
+    }
+
+    paginationPages.appendChild(pageButton);
+  }
+}
+
+/**
+ * Single place that decides whether a pagination control is disabled. The
+ * boundary buttons follow the current page and every control is blocked while
+ * a page request is in flight, so a rapid click can never queue two requests.
+ */
+function updatePaginationButtonStates() {
+  const busy = paginationLoading;
+  const onFirstPage = currentPage <= 1;
+  const onLastPage = currentPage >= totalPages;
+
+  if (paginationFirst) paginationFirst.disabled = busy || onFirstPage;
+  if (paginationPrev) paginationPrev.disabled = busy || onFirstPage;
+  if (paginationNext) paginationNext.disabled = busy || onLastPage;
+  if (paginationLast) paginationLast.disabled = busy || onLastPage;
+
+  if (paginationPages) {
+    const pageButtons = paginationPages.querySelectorAll("button");
+    pageButtons.forEach((button) => {
+      button.disabled = busy;
+    });
+  }
+}
+
+/**
+ * Renders the pagination footer from the metadata returned by the server.
+ * Every value shown here comes from the response, never from local guessing.
+ */
+function renderPagination(meta) {
+  currentPage = Number(meta.currentPage) || 1;
+  totalPages = Math.max(1, Number(meta.totalPages) || 1);
+  totalExpenses = Number(meta.totalExpenses) || 0;
+
+  const firstRow = totalExpenses === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
+  const lastRow = Math.min(currentPage * PAGE_SIZE, totalExpenses);
+
+  if (paginationStatus) {
+    paginationStatus.textContent =
+      totalExpenses === 0
+        ? "No expenses to show"
+        : `Showing ${firstRow}–${lastRow} of ${totalExpenses} expenses`;
+  }
+  if (paginationTotalCount) {
+    paginationTotalCount.textContent = String(totalExpenses);
+  }
+
+  const onFirstPage = currentPage <= 1;
+  const onLastPage = currentPage >= totalPages;
+
+  if (paginationFirst) {
+    paginationFirst.setAttribute(
+      "aria-label",
+      onFirstPage ? "First page (current page)" : "Go to first page"
+    );
+  }
+  if (paginationPrev) {
+    paginationPrev.setAttribute(
+      "aria-label",
+      onFirstPage ? "Previous page (current page)" : "Go to previous page"
+    );
+  }
+  if (paginationNext) {
+    paginationNext.setAttribute(
+      "aria-label",
+      onLastPage ? "Next page (current page)" : "Go to next page"
+    );
+  }
+  if (paginationLast) {
+    paginationLast.setAttribute(
+      "aria-label",
+      onLastPage ? "Last page (current page)" : "Go to last page"
+    );
+  }
+
+  renderPageNumbers();
+  updatePaginationButtonStates();
+
+  if (pagination) {
+    pagination.hidden = false;
+  }
+}
+
+/** Shows or hides the loading indicator and blocks further page requests. */
+function setPaginationLoading(isLoading) {
+  paginationLoading = Boolean(isLoading);
+
+  if (tableLoading) {
+    tableLoading.hidden = !paginationLoading;
+  }
+  if (expenseTable) {
+    expenseTable.setAttribute("aria-busy", paginationLoading ? "true" : "false");
+  }
+  if (paginationControls) {
+    paginationControls.setAttribute(
+      "aria-busy",
+      paginationLoading ? "true" : "false"
+    );
+  }
+
+  updatePaginationButtonStates();
+}
+
+/**
+ * Loads one page of expenses from the server.
+ *
+ * Duplicate requests are prevented by aborting the in-flight request, and an
+ * outdated response can never overwrite a newer one because only the request
+ * with the highest sequence number is allowed to render.
+ */
+async function loadExpenses(page) {
+  const requestedPage =
+    Number.isSafeInteger(page) && page > 0 ? page : currentPage || 1;
+
+  const requestId = (expenseRequestSequence += 1);
+
+  if (expenseRequestController) {
+    expenseRequestController.abort();
+  }
+  const controller =
+    typeof AbortController === "function" ? new AbortController() : null;
+  expenseRequestController = controller;
+
+  setPaginationLoading(true);
   setStatus("Loading expenses…", "info");
 
   try {
-    const response = await fetch(EXPENSE_GET_ENDPOINT, {
-      method: "GET",
-      headers: { "Content-Type": "application/json" },
-    });
+    const response = await fetch(
+      `${EXPENSE_GET_ENDPOINT}?page=${requestedPage}&limit=${PAGE_SIZE}`,
+      {
+        method: "GET",
+        headers: { "Content-Type": "application/json" },
+        signal: controller ? controller.signal : undefined,
+      }
+    );
 
     if (response.status === 401) {
       handleSessionExpired();
@@ -1391,15 +1603,37 @@ async function loadExpenses() {
     }
 
     if (!response.ok) {
-      setStatus("Failed to load expenses. Please try again.", "error");
+      const data = await response.json().catch(() => ({}));
+      if (requestId !== expenseRequestSequence) return;
+      setStatus(
+        data.message || "Failed to load expenses. Please try again.",
+        "error"
+      );
       return;
     }
 
     const data = await response.json();
+
+    // A slower earlier request must never replace a newer page.
+    if (requestId !== expenseRequestSequence) return;
+
     renderExpenseTable(data.expenses || []);
+    renderSummary(data.summary);
+    renderPagination({
+      currentPage: data.currentPage,
+      totalPages: data.totalPages,
+      totalExpenses: data.totalExpenses,
+      pageSize: data.pageSize || PAGE_SIZE,
+    });
     setStatus("");
-  } catch {
+  } catch (error) {
+    if (error && error.name === "AbortError") return;
+    if (requestId !== expenseRequestSequence) return;
     setStatus("Unable to reach the server. Please try again.", "error");
+  } finally {
+    if (requestId === expenseRequestSequence) {
+      setPaginationLoading(false);
+    }
   }
 }
 
@@ -1853,16 +2087,16 @@ async function handleAddExpense(event) {
       return;
     }
 
-    const data = await response.json();
-    // Preserve existing rows; display the confirmed expense immediately.
-    renderExpenseTable([data.expense, ...expenses]);
-    recordAiCorrection(description, category);
+    // The body is consumed even though the refreshed page is the source of
+    // truth for the new row.
+    await response.json();
+    // The server owns the pagination state. Reloading the first page after an
+    // add both refreshes the metadata and puts the newest expense (sorted
+    // newest first) on screen.
     form.reset();
     resetAiSuggestionState();
-    if (insightsSummary) {
-      insightsSummary.textContent = "Expenses changed. Click Generate Insights to refresh.";
-      insightsSummary.dataset.source = "";
-    }
+    recordAiCorrection(description, category);
+    await loadExpenses(1);
     setStatus("Expense added successfully.", "success");
   } catch {
     setStatus("Unable to reach the server. Please try again.", "error");
@@ -1941,9 +2175,11 @@ async function handleDeleteExpense(expenseId, deleteButton) {
       return;
     }
 
-    // Update the table only after the backend confirms deletion. Rendering
-    // the table also recalculates the total and transaction count.
-    renderExpenseTable(expenses.filter((expense) => expense.id !== expenseId));
+    // The table and the pagination metadata are refreshed from the server so
+    // the row count, the totals and the page position always agree. The
+    // server clamps the page to the last valid one, which is what moves the
+    // user back a page when the last row of the last page was deleted.
+    await loadExpenses(currentPage);
     invalidateSpendingInsights();
     if (leaderboardPanel && !leaderboardPanel.hidden) {
       await fetchLeaderboard();
@@ -2069,25 +2305,17 @@ async function handleSaveEdit(event) {
       return;
     }
 
-    const data = await response.json();
-    // Replace the existing item in place; never append a duplicate row.
-    const index = expenses.findIndex(
-      (candidate) => String(candidate.id) === String(editingExpenseId)
-    );
-    if (index !== -1) {
-      expenses[index] = { ...expenses[index], ...data.expense };
-    }
-    renderExpenseTable(expenses);
-
+    // The body is consumed even though the refreshed page is the source of
+    // truth for the updated row.
+    await response.json();
+    // The page position is preserved: only the current page is reloaded so
+    // the user stays where they were while the row and the totals refresh.
     form.reset();
     clearFieldErrors();
     setEditMode(false);
     recordAiCorrection(description, category);
     resetAiSuggestionState();
-    if (insightsSummary) {
-      insightsSummary.textContent = "Expenses changed. Click Generate Insights to refresh.";
-      insightsSummary.dataset.source = "";
-    }
+    await loadExpenses(currentPage);
     setStatus("Expense updated successfully.", "success");
   } catch {
     setStatus("Unable to reach the server. Please try again.", "error");
@@ -2179,6 +2407,39 @@ async function initializeExpensePage() {
     generateInsightsButton.addEventListener("click", handleGenerateInsights);
   }
 
+  if (paginationControls) {
+    paginationControls.addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (!button || button.disabled) return;
+
+      // A numbered page button carries its target page in `data-page`.
+      if (button.dataset.page) {
+        const target = Number(button.dataset.page);
+        if (Number.isSafeInteger(target) && target > 0) {
+          loadExpenses(target);
+        }
+        return;
+      }
+
+      switch (button.dataset.pageAction) {
+        case "first":
+          loadExpenses(1);
+          break;
+        case "prev":
+          loadExpenses(Math.max(1, currentPage - 1));
+          break;
+        case "next":
+          loadExpenses(Math.min(totalPages, currentPage + 1));
+          break;
+        case "last":
+          loadExpenses(totalPages);
+          break;
+        default:
+          break;
+      }
+    });
+  }
+
   initializeReportPage();
 
   if (cancelEditButton) {
@@ -2213,7 +2474,14 @@ async function initializeExpensePage() {
   await fetchCurrentUser();
   await fetchPremiumStatus();
   await fetchAiProviderStatus();
-  await loadExpenses();
+  // The Premium Reports panel needs the complete dataset, so it is loaded
+  // only when the panel is actually visible. The dashboard table stays
+  // paginated and never downloads every expense.
+  if (reportsPanel && !reportsPanel.hidden) {
+    loadReportExpenses(activeReportTab || "daily");
+  }
+  // The first page is always the landing page.
+  await loadExpenses(1);
 }
 
 if (typeof document !== "undefined") {
@@ -2225,12 +2493,14 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     ALLOWED_CATEGORIES,
     CASHFREE_JS_SDK_URL,
+    PAGE_SIZE,
     formatCurrencyFromPaise,
     formatPremiumPrice,
     toPaise,
     renderExpense,
     renderExpenseTable,
     renderLeaderboard,
-    updateSummary,
+    renderSummary,
+    buildPageTokens,
   };
 }

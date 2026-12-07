@@ -357,11 +357,66 @@
                 <tbody id="expense-table-body"></tbody>
               </table>
 
+              <div id="expense-table-loading" class="table-loading" hidden>
+                <span class="table-loading__spinner" aria-hidden="true"></span>
+                <span>Loading expenses…</span>
+              </div>
+
               <div id="empty-state" class="empty-state" hidden>
                 <span class="empty-state__icon" aria-hidden="true">₹</span>
                 <span class="empty-state__title">No expenses yet</span>
                 <span>Add your first expense to get started.</span>
               </div>
+            </div>
+
+            <div class="pagination" id="pagination" hidden>
+              <div class="pagination__summary">
+                <p class="pagination__status" id="pagination-status" role="status" aria-live="polite">
+                  No expenses to show
+                </p>
+                <p class="pagination__total">
+                  Total expenses: <span id="pagination-total-count">0</span>
+                </p>
+              </div>
+              <nav
+                class="pagination__controls"
+                id="pagination-controls"
+                aria-label="Expense pages"
+              >
+                <button
+                  type="button"
+                  class="pagination__button"
+                  id="pagination-first"
+                  data-page-action="first"
+                >
+                  First
+                </button>
+                <button
+                  type="button"
+                  class="pagination__button"
+                  id="pagination-prev"
+                  data-page-action="prev"
+                >
+                  Previous
+                </button>
+                <div class="pagination__pages" id="pagination-pages"></div>
+                <button
+                  type="button"
+                  class="pagination__button"
+                  id="pagination-next"
+                  data-page-action="next"
+                >
+                  Next
+                </button>
+                <button
+                  type="button"
+                  class="pagination__button"
+                  id="pagination-last"
+                  data-page-action="last"
+                >
+                  Last
+                </button>
+              </nav>
             </div>
           </section>
         </div>

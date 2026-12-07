@@ -22,6 +22,9 @@ const sequelize = new Sequelize(
 
 const TOTAL_EXPENSE_COLUMN = "total_expense";
 const TOTAL_EXPENSE_INDEX = "users_total_expense_idx";
+// Composite index that matches the paginated expense query exactly:
+// owner filter plus the deterministic `created_at DESC, id DESC` ordering.
+const EXPENSE_PAGINATION_INDEX = "expenses_user_created_at_id";
 
 async function addColumnIfMissing(tableName, columnName, definition) {
   const queryInterface = sequelize.getQueryInterface();
@@ -96,6 +99,18 @@ async function migrateExistingSchema() {
 
   await addIndexIfMissing("users", TOTAL_EXPENSE_INDEX, [
     TOTAL_EXPENSE_COLUMN,
+  ]);
+
+  // The paginated expense table filters on `user_id` and orders by
+  // `created_at DESC, id DESC`. With only the single-column indexes MySQL
+  // reports "Using filesort" and has to sort every row of the owner before it
+  // can return the page. This composite index answers the filter and the
+  // ordering from a single key. It is added non-destructively; no column or
+  // row is touched.
+  await addIndexIfMissing("expenses", EXPENSE_PAGINATION_INDEX, [
+    "user_id",
+    "created_at",
+    "id",
   ]);
 
   if (totalExpenseAdded) {

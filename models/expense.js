@@ -56,6 +56,14 @@ const Expense = sequelize.define(
       {
         fields: ["created_at"],
       },
+      {
+        // Composite index for the paginated table query. The table is always
+        // filtered by owner and sorted by `created_at DESC, id DESC`, so this
+        // index removes the filesort MySQL needs with the single-column
+        // indexes and lets it stop reading rows after the page is filled.
+        name: "expenses_user_created_at_id",
+        fields: ["user_id", "created_at", "id"],
+      },
     ],
   }
 );
