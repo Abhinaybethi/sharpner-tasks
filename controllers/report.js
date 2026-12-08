@@ -34,9 +34,10 @@ function premiumRequired(response) {
 }
 
 function reportNotConfigured(response) {
-  return response
-    .status(503)
-    .json({ message: "Report generation is not configured yet." });
+  return response.status(503).json({
+    message:
+      "Report storage is not configured. Please contact the administrator.",
+  });
 }
 
 function generationFailed(response) {

@@ -383,7 +383,7 @@ function renderReportHistory(reports) {
 
   if (!reports || reports.length === 0) {
     reportHistory.hidden = false;
-    setReportHistoryStatus("No reports generated yet.", "info");
+    setReportHistoryStatus("No previous reports.", "info");
     return;
   }
 
@@ -483,7 +483,7 @@ async function generateExpenseReport() {
       } else if (response.status === 429) {
         setReportNote("Too many report requests. Please try again later.");
       } else if (response.status === 503) {
-        setReportNote("Report generation is not configured yet.");
+        setReportNote(data.message || "Report storage is not configured.");
       } else {
         setReportNote("Unable to generate the report right now. Please try again.");
       }
