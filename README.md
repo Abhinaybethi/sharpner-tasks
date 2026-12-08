@@ -194,6 +194,7 @@ expense-tracker/
 │   ├── premium.js
 │   └── user.js
 ├── docs/
+│   ├── E2E_VERIFICATION_REPORT.md
 │   ├── payment-integration.md
 │   ├── screenshots/
 │   │   ├── pagination-mobile-390.png
@@ -227,8 +228,26 @@ expense-tracker/
 │   ├── cashfree.js
 │   └── paymentReconciliation.js
 ├── scripts/
+│   ├── database/
+│   │   ├── setup_test_db.js
+│   │   ├── setup_test_db2.js
+│   │   ├── setup_test_db3.js
+│   │   └── setup_test_db.sql
+│   ├── development/
+│   │   ├── start_app.ps1
+│   │   └── start_server.ps1
+│   ├── diagnostics/
+│   │   ├── run_check.ps1
+│   │   ├── run_diag.ps1
+│   │   └── run_diag2.ps1
+│   ├── testing/
+│   │   ├── run_tests.ps1
+│   │   ├── test_flow.ps1
+│   │   └── test_runner.ps1
 │   ├── reconcile-total-expenses.js
 │   └── warm-ai.js
+├── artifacts/
+│   └── testing/            (generated test output, git-ignored)
 ├── utils/
 │   └── expenseValidation.js
 ├── views/

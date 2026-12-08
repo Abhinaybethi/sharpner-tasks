@@ -1,0 +1,9 @@
+{
+  "files.exclude": {
+    "**/node_modules": true,
+    "**/.cache": true,
+    "**/coverage": true,
+    "**/logs": true,
+    "**/artifacts": true
+  }
+}

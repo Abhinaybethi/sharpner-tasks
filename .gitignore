@@ -25,6 +25,9 @@ data/
 .cache/
 
 # Test and OS artifacts
+artifacts/
 coverage/
+test_output*.txt
+test_result*.txt
 .DS_Store
 Thumbs.db
