@@ -17,8 +17,11 @@ const TOTAL_EXPENSE_TYPE = "DECIMAL(18,2)";
 
 // Pagination contract. The dashboard never asks for more than one page worth
 // of rows, and a client can never widen the window through the query string.
+// The page size is chosen from the fixed set the dashboard dropdown offers, so
+// the API and the UI can never drift apart.
 const DEFAULT_PAGE_SIZE = 10;
-const MAX_PAGE_SIZE = 10;
+const SUPPORTED_PAGE_SIZES = [5, 8, 10, 20, 30, 40, 50];
+const MAX_PAGE_SIZE = 50;
 const MAX_PAGE_NUMBER = 1000000;
 
 /**
@@ -164,6 +167,11 @@ function paginationError(message) {
  * exponent notation, whitespace, empty values and repeated parameters are all
  * rejected with a controlled error, so a malformed request can never turn into
  * an "unlimited" record request.
+ *
+ * The page size must be one of the supported sizes (5, 8, 10, 20, 30, 40, 50);
+ * the maximum is 50. Any other value is rejected instead of being silently
+ * rounded, so the number of rows the client receives is always exactly the
+ * number of rows the client asked for.
  */
 function parsePaginationQuery(query) {
   const source = query || {};
@@ -194,13 +202,13 @@ function parsePaginationQuery(query) {
     const text = String(source.limit);
     if (!/^\d+$/.test(text)) {
       throw paginationError(
-        `Invalid limit. Limit must be an integer between 1 and ${MAX_PAGE_SIZE}.`
+        `Invalid limit. Limit must be one of: ${SUPPORTED_PAGE_SIZES.join(", ")}.`
       );
     }
     limit = Number(text);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
+    if (!Number.isSafeInteger(limit) || !SUPPORTED_PAGE_SIZES.includes(limit)) {
       throw paginationError(
-        `Invalid limit. Limit must be between 1 and ${MAX_PAGE_SIZE}.`
+        `Invalid limit. Limit must be one of: ${SUPPORTED_PAGE_SIZES.join(", ")}.`
       );
     }
   }
@@ -696,5 +704,6 @@ module.exports = {
   validateCategory,
   parsePaginationQuery,
   DEFAULT_PAGE_SIZE,
+  SUPPORTED_PAGE_SIZES,
   MAX_PAGE_SIZE,
 };

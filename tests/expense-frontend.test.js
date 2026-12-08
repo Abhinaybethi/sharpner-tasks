@@ -88,8 +88,12 @@ test("expense descriptions are rendered with safe textContent DOM APIs", () => {
   assert.doesNotMatch(expenseScript, /insertAdjacentHTML/);
 });
 
-test("client code does not use local or session storage for auth or expenses", () => {
-  assert.doesNotMatch(expenseScript, /localStorage|sessionStorage/);
+test("client code does not store auth tokens or expense data in the browser", () => {
+  // The only thing the dashboard persists is the display preference for the
+  // page size. No JWT, CSRF token, password or expense payload is ever
+  // written to web storage.
+  assert.doesNotMatch(expenseScript, /sessionStorage/);
+  assert.doesNotMatch(expenseScript, /localStorage\.(setItem|getItem)\([^)]*(token|csrf|password|expense)/i);
   assert.doesNotMatch(loginScript, /localStorage|sessionStorage/);
 });
 
@@ -137,11 +141,38 @@ test("page requests are guarded against duplicates and stale responses", () => {
   assert.match(expenseScript, /if \(requestId !== expenseRequestSequence\) return;/);
 });
 
-test("the page request asks the server for one page of ten rows", () => {
-  assert.match(expenseScript, /const PAGE_SIZE = 10;/);
-  assert.match(expenseScript, /EXPENSE_GET_ENDPOINT\}\?page=\$\{requestedPage\}&limit=\$\{PAGE_SIZE\}/);
+test("the page request asks the server for one page of the selected size", () => {
+  // The page size is user-selectable, but only from the supported set.
+  assert.match(expenseScript, /const DEFAULT_PAGE_SIZE = 10;/);
+  assert.match(expenseScript, /const PAGE_SIZE_OPTIONS = \[5, 8, 10, 20, 30, 40, 50\];/);
+  assert.match(expenseScript, /EXPENSE_GET_ENDPOINT\}\?page=\$\{requestedPage\}&limit=\$\{currentPageSize\}/);
   // The reports view uses its own full-dataset endpoint.
   assert.match(expenseScript, /const EXPENSE_REPORT_ENDPOINT = "\/expense\/report-expenses"/);
+});
+
+test("the page size is selectable, persisted and restored before the first request", () => {
+  // The dropdown offers exactly the supported page sizes.
+  assert.match(expenseHtml, /id="page-size-select"/);
+  assert.match(expenseHtml, /Expenses per page/);
+  for (const size of [5, 8, 10, 20, 30, 40, 50]) {
+    assert.match(expenseHtml, new RegExp(`<option value="${size}"`));
+  }
+
+  // The preference is stored per account, guarded against an unavailable
+  // storage, and restored before the first expense request.
+  assert.match(expenseScript, /PAGE_SIZE_STORAGE_KEY/);
+  assert.match(expenseScript, /pageSizeStorageKey/);
+  assert.match(expenseScript, /currentUserId/);
+  assert.match(expenseScript, /getPreferenceStorage/);
+  assert.match(expenseScript, /restorePageSizePreference\(\);[\s\S]*?await loadExpenses\(1\)/);
+
+  // Changing the size saves it, resets to page 1 and reloads the table.
+  assert.match(expenseScript, /pageSizeSelect\.addEventListener\("change", handlePageSizeChange\)/);
+  assert.match(expenseScript, /savePageSize\(requested\);[\s\S]*?await loadExpenses\(1\)/);
+
+  // The showing-range text is calculated with the page size the server used.
+  assert.match(expenseScript, /const firstRow = totalExpenses === 0 \? 0 : \(currentPage - 1\) \* currentPageSize \+ 1;/);
+  assert.match(expenseScript, /const lastRow = Math\.min\(currentPage \* currentPageSize, totalExpenses\)/);
 });
 
 test("premium purchase UI uses the server price and Cashfree sandbox SDK", () => {

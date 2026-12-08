@@ -25,8 +25,14 @@ const AI_STATUS_ENDPOINT = "/ai/status";
 const AI_SUGGESTION_DELAY_MS = 600;
 const AI_SUGGESTION_CACHE_MAX = 60;
 const CASHFREE_JS_SDK_URL = "https://sdk.cashfree.com/js/v3/cashfree.js";
-// The dashboard table always asks for exactly one page of ten rows.
-const PAGE_SIZE = 10;
+// The dashboard table always asks for exactly one page of rows. The page size
+// is user-selectable, but only from this fixed set of supported sizes, so the
+// client and the server can never disagree about the window.
+const DEFAULT_PAGE_SIZE = 10;
+const PAGE_SIZE_OPTIONS = [5, 8, 10, 20, 30, 40, 50];
+// The chosen page size is a display preference only. It is stored per account
+// so two users on the same browser keep their own choice.
+const PAGE_SIZE_STORAGE_KEY = "expenseTracker.expensePageSize";
 
 const ALLOWED_CATEGORIES = [
   "Food",
@@ -53,6 +59,11 @@ let premiumConfig = null;
 let currentPage = 1;
 let totalPages = 1;
 let totalExpenses = 0;
+// The page size currently in use. It starts at the default and is replaced by
+// the saved preference (or the user's choice) before the first page request.
+let currentPageSize = DEFAULT_PAGE_SIZE;
+// In-memory mirror of the preference, used when localStorage is unavailable.
+let rememberedPageSize = DEFAULT_PAGE_SIZE;
 // True while a page request is in flight. Every pagination control is
 // blocked during that time so a rapid click cannot queue a second request.
 let paginationLoading = false;
@@ -88,6 +99,7 @@ const paginationFirst = byId("pagination-first");
 const paginationPrev = byId("pagination-prev");
 const paginationNext = byId("pagination-next");
 const paginationLast = byId("pagination-last");
+const pageSizeSelect = byId("page-size-select");
 const totalAmountEl = byId("total-amount");
 const transactionCountEl = byId("transaction-count");
 const userNameEl = byId("user-name");
@@ -1487,6 +1499,141 @@ function updatePaginationButtonStates() {
 }
 
 /**
+ * Returns the localStorage object, or null when storage is unavailable.
+ *
+ * Storage can be missing entirely (server-side rendering, tests) or blocked by
+ * the browser (private mode, disabled cookies). The dashboard must keep
+ * working in that case, so every access is guarded and the preference simply
+ * falls back to the in-memory value.
+ */
+function getPreferenceStorage() {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return null;
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** True when the value is one of the supported page sizes. */
+function isSupportedPageSize(value) {
+  return PAGE_SIZE_OPTIONS.includes(Number(value));
+}
+
+/**
+ * Builds the storage key for the current account.
+ *
+ * A reliable authenticated user id is already available (it is read from
+ * /api/me before the first expense request), so the preference is stored per
+ * account. Without an id a neutral key is used instead.
+ */
+function pageSizeStorageKey() {
+  if (currentUserId !== null && currentUserId !== undefined) {
+    return `${PAGE_SIZE_STORAGE_KEY}.user.${currentUserId}`;
+  }
+  return `${PAGE_SIZE_STORAGE_KEY}.default`;
+}
+
+/**
+ * Reads the saved page size.
+ *
+ * A missing, corrupted or unsupported value falls back to the default page
+ * size instead of breaking the dashboard.
+ */
+function readSavedPageSize() {
+  const storage = getPreferenceStorage();
+  if (!storage) return rememberedPageSize || DEFAULT_PAGE_SIZE;
+
+  let raw = null;
+  try {
+    raw = storage.getItem(pageSizeStorageKey());
+  } catch {
+    return rememberedPageSize || DEFAULT_PAGE_SIZE;
+  }
+
+  if (raw === null || raw === undefined) return DEFAULT_PAGE_SIZE;
+
+  const parsed = Number(String(raw).trim());
+  if (!Number.isInteger(parsed) || !isSupportedPageSize(parsed)) {
+    return DEFAULT_PAGE_SIZE;
+  }
+  return parsed;
+}
+
+/**
+ * Saves the page size.
+ *
+ * The in-memory mirror is always updated, so the preference survives even when
+ * localStorage is unavailable or the write fails (for example a full quota).
+ */
+function savePageSize(size) {
+  const next = Number(size);
+  if (!Number.isInteger(next) || !isSupportedPageSize(next)) return false;
+
+  currentPageSize = next;
+  rememberedPageSize = next;
+
+  const storage = getPreferenceStorage();
+  if (!storage) return true;
+
+  try {
+    storage.setItem(pageSizeStorageKey(), String(next));
+  } catch {
+    // Storage is unavailable or full: the in-memory preference still applies.
+  }
+  return true;
+}
+
+/**
+ * Restores the saved preference and syncs the dropdown.
+ *
+ * This runs before the first expense request so the very first page is
+ * already requested with the user's chosen page size.
+ */
+function restorePageSizePreference() {
+  const saved = readSavedPageSize();
+  currentPageSize = saved;
+  rememberedPageSize = saved;
+
+  if (pageSizeSelect) {
+    pageSizeSelect.value = String(saved);
+    if (pageSizeSelect.value !== String(saved)) {
+      // The dropdown does not offer this size -> keep the default.
+      currentPageSize = DEFAULT_PAGE_SIZE;
+      rememberedPageSize = DEFAULT_PAGE_SIZE;
+      pageSizeSelect.value = String(DEFAULT_PAGE_SIZE);
+    }
+  }
+
+  return currentPageSize;
+}
+
+/**
+ * Handles a change of the "Expenses per page" dropdown.
+ *
+ * The preference is saved, the view returns to the first page and the table is
+ * reloaded with the new limit. The existing request guard makes a rapid
+ * sequence of changes safe: only the newest response is rendered.
+ */
+async function handlePageSizeChange() {
+  if (!pageSizeSelect) return;
+
+  const requested = Number(pageSizeSelect.value);
+  if (!Number.isInteger(requested) || !isSupportedPageSize(requested)) {
+    // An unsupported value never reaches the API: the last known good size is
+    // restored in the dropdown.
+    pageSizeSelect.value = String(currentPageSize);
+    return;
+  }
+
+  savePageSize(requested);
+  // Reset to the first page and reload with the new limit. The pagination
+  // controls and the "Showing X-Y of Z" text are recalculated from the server
+  // response.
+  await loadExpenses(1);
+}
+
+/**
  * Renders the pagination footer from the metadata returned by the server.
  * Every value shown here comes from the response, never from local guessing.
  */
@@ -1494,9 +1641,12 @@ function renderPagination(meta) {
   currentPage = Number(meta.currentPage) || 1;
   totalPages = Math.max(1, Number(meta.totalPages) || 1);
   totalExpenses = Number(meta.totalExpenses) || 0;
+  // The server is authoritative for the page size it actually used.
+  const pageSize = Number(meta.pageSize) || currentPageSize || DEFAULT_PAGE_SIZE;
+  currentPageSize = isSupportedPageSize(pageSize) ? pageSize : DEFAULT_PAGE_SIZE;
 
-  const firstRow = totalExpenses === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
-  const lastRow = Math.min(currentPage * PAGE_SIZE, totalExpenses);
+  const firstRow = totalExpenses === 0 ? 0 : (currentPage - 1) * currentPageSize + 1;
+  const lastRow = Math.min(currentPage * currentPageSize, totalExpenses);
 
   if (paginationStatus) {
     paginationStatus.textContent =
@@ -1506,6 +1656,9 @@ function renderPagination(meta) {
   }
   if (paginationTotalCount) {
     paginationTotalCount.textContent = String(totalExpenses);
+  }
+  if (pageSizeSelect && pageSizeSelect.value !== String(currentPageSize)) {
+    pageSizeSelect.value = String(currentPageSize);
   }
 
   const onFirstPage = currentPage <= 1;
@@ -1589,7 +1742,7 @@ async function loadExpenses(page) {
 
   try {
     const response = await fetch(
-      `${EXPENSE_GET_ENDPOINT}?page=${requestedPage}&limit=${PAGE_SIZE}`,
+      `${EXPENSE_GET_ENDPOINT}?page=${requestedPage}&limit=${currentPageSize}`,
       {
         method: "GET",
         headers: { "Content-Type": "application/json" },
@@ -1623,7 +1776,7 @@ async function loadExpenses(page) {
       currentPage: data.currentPage,
       totalPages: data.totalPages,
       totalExpenses: data.totalExpenses,
-      pageSize: data.pageSize || PAGE_SIZE,
+      pageSize: data.pageSize || currentPageSize,
     });
     setStatus("");
   } catch (error) {
@@ -2407,6 +2560,10 @@ async function initializeExpensePage() {
     generateInsightsButton.addEventListener("click", handleGenerateInsights);
   }
 
+  if (pageSizeSelect) {
+    pageSizeSelect.addEventListener("change", handlePageSizeChange);
+  }
+
   if (paginationControls) {
     paginationControls.addEventListener("click", (event) => {
       const button = event.target.closest("button");
@@ -2472,6 +2629,9 @@ async function initializeExpensePage() {
 
   await fetchCsrfToken();
   await fetchCurrentUser();
+  // The saved "Expenses per page" preference is restored before the first
+  // expense request, so the landing page already uses the chosen page size.
+  restorePageSizePreference();
   await fetchPremiumStatus();
   await fetchAiProviderStatus();
   // The Premium Reports panel needs the complete dataset, so it is loaded
@@ -2493,7 +2653,9 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     ALLOWED_CATEGORIES,
     CASHFREE_JS_SDK_URL,
-    PAGE_SIZE,
+    DEFAULT_PAGE_SIZE,
+    PAGE_SIZE_OPTIONS,
+    PAGE_SIZE_STORAGE_KEY,
     formatCurrencyFromPaise,
     formatPremiumPrice,
     toPaise,
@@ -2502,5 +2664,6 @@ if (typeof module !== "undefined" && module.exports) {
     renderLeaderboard,
     renderSummary,
     buildPageTokens,
+    isSupportedPageSize,
   };
 }
