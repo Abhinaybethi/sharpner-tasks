@@ -129,6 +129,7 @@ async function initializeDatabase() {
   require("../models/order");
   require("../models/aiCorrection");
   require("../models/forgotPasswordRequest");
+  require("../models/downloadedReport");
 
   await sequelize.sync();
   await migrateExistingSchema();

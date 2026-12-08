@@ -5,6 +5,10 @@ const EXPENSE_GET_ENDPOINT = "/expense/get-expenses";
 // The Premium Reports view needs the complete dataset of the selected period,
 // so it uses its own endpoint instead of the paginated table endpoint.
 const EXPENSE_REPORT_ENDPOINT = "/expense/report-expenses";
+// Premium CSV reports stored in the private S3 bucket.
+const REPORTS_ENDPOINT = "/expense/reports";
+const REPORT_DOWNLOAD_ENDPOINT = (id) =>
+  `/expense/reports/${encodeURIComponent(id)}/download`;
 const EXPENSE_DELETE_ENDPOINT = (id) =>
   `/expense/delete-expense/${encodeURIComponent(id)}`;
 const EXPENSE_UPDATE_ENDPOINT = (id) =>
@@ -133,6 +137,13 @@ const netBalanceEl = byId("net-balance");
 const incomeNote = byId("income-note");
 const downloadReportBtn = byId("download-report-btn");
 const downloadReportNote = byId("download-report-note");
+const reportDownloadLink = byId("report-download-link");
+const reportHistory = byId("report-history");
+const reportHistoryList = byId("report-history-list");
+const reportHistoryStatus = byId("report-history-status");
+const REPORT_BUTTON_DEFAULT_HTML = downloadReportBtn
+  ? downloadReportBtn.innerHTML
+  : "Download Report";
 const categoryList = byId("category-list");
 const categoryBreakdown = byId("category-breakdown");
 const transactionTable = byId("transaction-table");
@@ -307,9 +318,230 @@ function setReportsPremiumStatus(isPremium) {
     if (downloadReportBtn) {
       downloadReportBtn.disabled = false;
       if (downloadReportNote) {
-        downloadReportNote.textContent = "File generation coming in next assignment";
+        downloadReportNote.textContent = "Export every expense as a CSV file.";
       }
     }
+  }
+
+  if (!canAccessReports && reportHistory) {
+    reportHistory.hidden = true;
+  }
+  if (!canAccessReports && reportDownloadLink) {
+    reportDownloadLink.hidden = true;
+  }
+}
+
+/* Premium CSV report generation and history ------------------------------ */
+
+let reportGenerationInProgress = false;
+
+function setReportNote(message) {
+  if (!downloadReportNote) return;
+  downloadReportNote.textContent = message;
+}
+
+function setReportHistoryStatus(message, type) {
+  if (!reportHistoryStatus) return;
+  if (!message) {
+    reportHistoryStatus.textContent = "";
+    reportHistoryStatus.hidden = true;
+    delete reportHistoryStatus.dataset.type;
+    return;
+  }
+  reportHistoryStatus.textContent = message;
+  reportHistoryStatus.dataset.type = type || "info";
+  reportHistoryStatus.hidden = false;
+}
+
+function setReportGenerating(isGenerating) {
+  reportGenerationInProgress = isGenerating;
+  if (!downloadReportBtn) return;
+  downloadReportBtn.disabled = isGenerating;
+  downloadReportBtn.classList.toggle("is-loading", isGenerating);
+  downloadReportBtn.innerHTML = isGenerating
+    ? "Generating report..."
+    : REPORT_BUTTON_DEFAULT_HTML;
+}
+
+function showReportDownloadLink(downloadUrl, fileName) {
+  if (!reportDownloadLink) return;
+  if (!downloadUrl) {
+    reportDownloadLink.hidden = true;
+    return;
+  }
+  reportDownloadLink.href = downloadUrl;
+  reportDownloadLink.textContent = fileName
+    ? `Download ${fileName}`
+    : "Download generated CSV";
+  reportDownloadLink.hidden = false;
+}
+
+function renderReportHistory(reports) {
+  if (!reportHistory || !reportHistoryList) return;
+
+  reportHistoryList.replaceChildren();
+
+  if (!reports || reports.length === 0) {
+    reportHistory.hidden = false;
+    setReportHistoryStatus("No reports generated yet.", "info");
+    return;
+  }
+
+  for (const report of reports) {
+    const item = document.createElement("li");
+    item.className = "report-history__item";
+
+    const meta = document.createElement("div");
+    meta.className = "report-history__meta";
+
+    const name = document.createElement("span");
+    name.className = "report-history__name";
+    name.textContent = report.fileName;
+    meta.appendChild(name);
+
+    const detail = document.createElement("span");
+    detail.className = "report-history__date";
+    const count = Number(report.expenseCount) || 0;
+    detail.textContent = `${formatDate(report.createdAt)} · ${count} ${
+      count === 1 ? "expense" : "expenses"
+    }`;
+    meta.appendChild(detail);
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "report-history__download";
+    button.dataset.reportId = String(report.id);
+    button.textContent = "Download";
+
+    item.appendChild(meta);
+    item.appendChild(button);
+    reportHistoryList.appendChild(item);
+  }
+
+  reportHistory.hidden = false;
+  setReportHistoryStatus("", "info");
+}
+
+async function loadReportHistory() {
+  if (!reportHistory || !reportHistoryList) return;
+
+  reportHistory.hidden = false;
+
+  try {
+    const response = await fetch(REPORTS_ENDPOINT, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      reportHistory.hidden = true;
+      return;
+    }
+
+    if (!response.ok) {
+      setReportHistoryStatus("Unable to load report history.", "error");
+      return;
+    }
+
+    const data = await response.json();
+    renderReportHistory(Array.isArray(data.reports) ? data.reports : []);
+  } catch {
+    setReportHistoryStatus("Unable to load report history.", "error");
+  }
+}
+
+async function generateExpenseReport() {
+  if (!downloadReportBtn || reportGenerationInProgress) return;
+  if (downloadReportBtn.disabled) return;
+
+  setReportGenerating(true);
+  showReportDownloadLink(null);
+  setReportNote("Generating your CSV report...");
+
+  try {
+    if (!csrfToken) {
+      await fetchCsrfToken();
+    }
+
+    const send = () =>
+      fetch(REPORTS_ENDPOINT, {
+        method: "POST",
+        headers: authHeaders(),
+      });
+
+    let response = await send();
+    if (response.status === 403) {
+      await fetchCsrfToken();
+      response = await send();
+    }
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        setReportNote("Reports are available for Premium members only.");
+      } else if (response.status === 429) {
+        setReportNote("Too many report requests. Please try again later.");
+      } else if (response.status === 503) {
+        setReportNote("Report generation is not configured yet.");
+      } else {
+        setReportNote("Unable to generate the report right now. Please try again.");
+      }
+      return;
+    }
+
+    if (data.downloadUrl) {
+      showReportDownloadLink(
+        data.downloadUrl,
+        data.report && data.report.fileName
+      );
+      setReportNote("Report ready. This download link expires in 5 minutes.");
+    } else {
+      setReportNote("Report saved. Download it again from Previous Reports.");
+    }
+
+    await loadReportHistory();
+  } catch {
+    setReportNote("Unable to generate the report right now. Please try again.");
+  } finally {
+    setReportGenerating(false);
+  }
+}
+
+async function downloadPreviousReport(reportId) {
+  if (!reportId) return;
+
+  setReportHistoryStatus("Preparing download link...", "info");
+
+  try {
+    const response = await fetch(REPORT_DOWNLOAD_ENDPOINT(reportId), {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok || !data.downloadUrl) {
+      if (response.status === 503) {
+        setReportHistoryStatus(
+          "Report downloads are not configured yet.",
+          "error"
+        );
+      } else {
+        setReportHistoryStatus("Unable to download this report.", "error");
+      }
+      return;
+    }
+
+    showReportDownloadLink(
+      data.downloadUrl,
+      data.report && data.report.fileName
+    );
+    setReportHistoryStatus("Download link ready. Click the link above.", "info");
+    if (reportDownloadLink) {
+      reportDownloadLink.click();
+    }
+  } catch {
+    setReportHistoryStatus("Unable to download this report.", "error");
   }
 }
 
@@ -1397,6 +1629,18 @@ function initializeReportPage() {
     nextPeriodBtn.addEventListener("click", () => {
       // TODO: Implement next period navigation
       handlePeriodNavigation("next");
+    });
+  }
+
+  if (downloadReportBtn) {
+    downloadReportBtn.addEventListener("click", generateExpenseReport);
+  }
+
+  if (reportHistoryList) {
+    reportHistoryList.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-report-id]");
+      if (!button) return;
+      downloadPreviousReport(button.dataset.reportId);
     });
   }
 
@@ -2570,6 +2814,7 @@ async function initializeExpensePage() {
       leaderboardButton.hidden = true;
       // Load expenses for the default daily view
       loadReportExpenses("daily");
+      loadReportHistory();
     });
   }
 

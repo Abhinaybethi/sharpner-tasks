@@ -607,8 +607,25 @@
               <span aria-hidden="true">↓</span> Download Report
             </button>
             <p class="download-report__note" id="download-report-note">
-              File generation coming in next assignment
+              Export every expense as a CSV file.
             </p>
+            <a
+              class="download-report__link"
+              id="report-download-link"
+              href="#"
+              target="_blank"
+              rel="noopener noreferrer"
+              hidden
+            >
+              Download generated CSV
+            </a>
+
+            <!-- Previous report history -->
+            <div class="report-history" id="report-history" hidden>
+              <h3 class="section-heading">Previous Reports</h3>
+              <ul class="report-history__list" id="report-history-list"></ul>
+              <p class="download-report__note" id="report-history-status" hidden></p>
+            </div>
           </div>
 
           <!-- Transaction table -->

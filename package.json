@@ -21,6 +21,8 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1186.0",
+    "@aws-sdk/s3-request-presigner": "^3.1186.0",
     "@huggingface/transformers": "^4.3.2",
     "axios": "1.21.1",
     "bcryptjs": "^3.0.3",

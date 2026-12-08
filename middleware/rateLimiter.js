@@ -56,4 +56,24 @@ const aiLimiter = rateLimit({
   },
 });
 
-module.exports = { authLimiter, aiLimiter, passwordResetLimiter };
+// Report generation uploads a CSV to S3, so it is capped per window to keep
+// storage and provider costs bounded.
+const reportLimiter = rateLimit({
+  windowMs: positiveIntegerFromEnv(
+    "REPORT_RATE_LIMIT_WINDOW_MS",
+    DEFAULT_WINDOW_MS
+  ),
+  max: positiveIntegerFromEnv("REPORT_RATE_LIMIT_MAX", 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many report requests. Please try again later.",
+  },
+});
+
+module.exports = {
+  authLimiter,
+  aiLimiter,
+  passwordResetLimiter,
+  reportLimiter,
+};
