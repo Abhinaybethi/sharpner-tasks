@@ -2,7 +2,9 @@
 
 require("dotenv").config();
 
+const crypto = require("node:crypto");
 const express = require("express");
+const morgan = require("morgan");
 const path = require("path");
 const cookieParser = require("cookie-parser");
 const userRoutes = require("./routes/user");
@@ -19,10 +21,49 @@ const {
 } = require("./middleware/csrf");
 const { initializeDatabase } = require("./config/database");
 const aiService = require("./services/ai/aiService");
+const {
+  ensureLogDir,
+  sanitizePath,
+  accessLogStream,
+  logError,
+} = require("./utils/logger");
+const { validateRuntimeConfig } = require("./config/env");
 
 const app = express();
 const publicDirectory = path.join(__dirname, "public");
 const viewsDirectory = path.join(__dirname, "views");
+
+// Every request gets a correlation id used by access and error logs.
+app.use((request, response, next) => {
+  const incoming = request.headers["x-request-id"];
+  const requestId =
+    typeof incoming === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(incoming)
+      ? incoming
+      : crypto.randomUUID();
+
+  request.requestId = requestId;
+  // Capture the full path before routers trim req.url to their mount point.
+  request.originalPath = sanitizePath(request.path);
+  response.setHeader("X-Request-Id", requestId);
+  next();
+});
+
+// HTTP access logging. Only the path is logged; query strings, headers,
+// cookies and bodies are deliberately excluded. Logs are written
+// asynchronously to logs/access.log.
+morgan.token("request-id", (request) => request.requestId || "-");
+morgan.token(
+  "safe-path",
+  (request) => request.originalPath || sanitizePath(request.path)
+);
+morgan.token("timestamp", () => new Date().toISOString());
+
+app.use(
+  morgan(
+    ':timestamp requestId=:request-id method=:method path=:safe-path status=:status responseTime=:response-time ms',
+    { stream: accessLogStream }
+  )
+);
 
 app.use(
   express.json({
@@ -109,11 +150,28 @@ app.use((error, request, response, next) => {
     return response.status(400).json({ message: "Invalid JSON body." });
   }
 
+  // Structured error log: request id, sanitized message and safe context only.
+  // No stack trace, request body, headers or cookies are written.
+  logError({
+    requestId: request.requestId,
+    name: error.name,
+    message: error.message,
+    method: request.method,
+    path: request.originalPath || request.path,
+    statusCode: 500,
+  });
+
   console.error("Unhandled request error:", error.name);
   return response.status(500).json({ message: "Unexpected server error." });
 });
 
 async function startServer(port = process.env.PORT || 3000) {
+  // Create logs/ before the first request so logging never fails on a fresh
+  // deployment.
+  ensureLogDir();
+
+  // Fail fast if required runtime configuration is missing.
+  validateRuntimeConfig();
   // Fail fast if JWT configuration is missing or still a placeholder.
   validateAuthConfig();
   // Rejects production mode. Missing Sandbox credentials only disable premium
