@@ -16,6 +16,7 @@ const ALLOWED_CATEGORIES = [
 
 const ALLOWED_CATEGORY_SET = new Set(ALLOWED_CATEGORIES);
 const MAX_DESCRIPTION_LENGTH = 255;
+const MAX_NOTE_LENGTH = 255;
 const MAX_AMOUNT = 9999999999.99; // DECIMAL(12,2)
 
 function validateAmount(amount) {
@@ -59,6 +60,28 @@ function validateDescription(description) {
   return "";
 }
 
+/**
+ * Validates the optional note.
+ *
+ * A missing note is valid because the field is optional. A note that is
+ * present must be text and must not exceed the column length.
+ */
+function validateNote(note) {
+  if (note === undefined || note === null) {
+    return "";
+  }
+
+  if (typeof note !== "string") {
+    return "Note must be text.";
+  }
+
+  if (note.trim().length > MAX_NOTE_LENGTH) {
+    return `Note must be at most ${MAX_NOTE_LENGTH} characters.`;
+  }
+
+  return "";
+}
+
 function validateCategory(category) {
   if (typeof category !== "string" || !category) {
     return "Category is required.";
@@ -75,8 +98,10 @@ module.exports = {
   ALLOWED_CATEGORIES,
   ALLOWED_CATEGORY_SET,
   MAX_DESCRIPTION_LENGTH,
+  MAX_NOTE_LENGTH,
   MAX_AMOUNT,
   validateAmount,
   validateDescription,
+  validateNote,
   validateCategory,
 };

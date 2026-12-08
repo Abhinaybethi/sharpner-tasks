@@ -79,6 +79,7 @@ const byId = (id) => (hasDom ? document.getElementById(id) : null);
 const form = byId("expense-form");
 const amountInput = byId("expense-amount");
 const descriptionInput = byId("expense-description");
+const noteInput = byId("expense-note");
 const categorySelect = byId("expense-category");
 const submitButton = byId("expense-submit");
 const submitLabel = byId("expense-submit-label");
@@ -178,6 +179,10 @@ function setFieldError(fieldName, message) {
       input: descriptionInput,
       error: byId("description-error"),
     },
+    note: {
+      input: noteInput,
+      error: byId("note-error"),
+    },
     category: {
       input: categorySelect,
       error: byId("category-error"),
@@ -192,7 +197,7 @@ function setFieldError(fieldName, message) {
 }
 
 function clearFieldErrors() {
-  ["amount", "description", "category"].forEach((fieldName) =>
+  ["amount", "description", "note", "category"].forEach((fieldName) =>
     setFieldError(fieldName, "")
   );
 }
@@ -213,6 +218,7 @@ function setStatus(message, type) {
 function setFormBusy(isBusy) {
   amountInput.disabled = isBusy;
   descriptionInput.disabled = isBusy;
+  noteInput.disabled = isBusy;
   categorySelect.disabled = isBusy;
   submitButton.disabled = isBusy;
   if (cancelEditButton) cancelEditButton.disabled = isBusy;
@@ -954,6 +960,13 @@ function renderExpense(expense) {
   descCell.dataset.label = "Description";
   descCell.textContent = expense.description;
 
+  // The note is optional. It is written as a text node, so it can never be
+  // interpreted as markup.
+  const noteCell = document.createElement("td");
+  noteCell.className = "note-cell";
+  noteCell.dataset.label = "Note";
+  noteCell.textContent = expense.note || "";
+
   const catCell = document.createElement("td");
   catCell.className = "category-cell";
   catCell.dataset.label = "Category";
@@ -991,7 +1004,7 @@ function renderExpense(expense) {
 
   actionButtons.append(editButton, deleteButton);
   actionsCell.appendChild(actionButtons);
-  row.append(amountCell, descCell, catCell, dateCell, actionsCell);
+  row.append(amountCell, descCell, noteCell, catCell, dateCell, actionsCell);
   return row;
 }
 
@@ -2173,6 +2186,7 @@ async function handleAddExpense(event) {
 
   const amount = amountInput.value.trim();
   const description = descriptionInput.value.trim();
+  const note = noteInput.value.trim();
   const category = categorySelect.value;
 
   clearFieldErrors();
@@ -2196,6 +2210,11 @@ async function handleAddExpense(event) {
     hasError = true;
   }
 
+  if (note.length > 255) {
+    setFieldError("note", "Note must be at most 255 characters.");
+    hasError = true;
+  }
+
   if (!ALLOWED_CATEGORIES.includes(category)) {
     setFieldError("category", "Please select a valid category.");
     hasError = true;
@@ -2214,7 +2233,7 @@ async function handleAddExpense(event) {
       method: "POST",
       headers: authHeaders(),
       // Ownership is derived from the JWT cookie. No userId is sent.
-      body: JSON.stringify({ amount, description, category }),
+      body: JSON.stringify({ amount, description, category, note }),
     });
 
     if (response.status === 403) {
@@ -2222,7 +2241,7 @@ async function handleAddExpense(event) {
       response = await fetch(EXPENSE_ADD_ENDPOINT, {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ amount, description, category }),
+        body: JSON.stringify({ amount, description, category, note }),
       });
     }
 
@@ -2360,6 +2379,7 @@ async function handleEditExpense(expenseId) {
   // Prepopulate the form with existing expense data.
   amountInput.value = expense.amount;
   descriptionInput.value = expense.description;
+  noteInput.value = expense.note || "";
   categorySelect.value = expense.category;
 
   clearFieldErrors();
@@ -2391,6 +2411,7 @@ async function handleSaveEdit(event) {
 
   const amount = amountInput.value.trim();
   const description = descriptionInput.value.trim();
+  const note = noteInput.value.trim();
   const category = categorySelect.value;
 
   clearFieldErrors();
@@ -2414,6 +2435,11 @@ async function handleSaveEdit(event) {
     hasError = true;
   }
 
+  if (note.length > 255) {
+    setFieldError("note", "Note must be at most 255 characters.");
+    hasError = true;
+  }
+
   if (!ALLOWED_CATEGORIES.includes(category)) {
     setFieldError("category", "Please select a valid category.");
     hasError = true;
@@ -2428,7 +2454,7 @@ async function handleSaveEdit(event) {
   setStatus("Updating expense…", "info");
 
   try {
-    const payload = JSON.stringify({ amount, description, category });
+    const payload = JSON.stringify({ amount, description, category, note });
     let response = await fetch(EXPENSE_UPDATE_ENDPOINT(editingExpenseId), {
       method: "PUT",
       headers: authHeaders(),

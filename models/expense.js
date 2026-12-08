@@ -36,6 +36,15 @@ const Expense = sequelize.define(
         len: { args: [1, 50], msg: "Category must be at most 50 characters." },
       },
     },
+    // Optional free-text note. The column is added by the migration
+    // `add-note-to-expenses`; a missing note is stored as NULL.
+    note: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+      validate: {
+        len: { args: [0, 255], msg: "Note must be at most 255 characters." },
+      },
+    },
     userId: {
       type: DataTypes.INTEGER,
       allowNull: false,

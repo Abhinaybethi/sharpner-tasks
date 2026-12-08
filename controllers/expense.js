@@ -6,9 +6,11 @@ const { invalidateInsightsForUser } = require("../services/ai/aiService");
 const {
   ALLOWED_CATEGORIES: ALLOWED_CATEGORY_LIST,
   MAX_DESCRIPTION_LENGTH,
+  MAX_NOTE_LENGTH,
   MAX_AMOUNT,
   validateAmount,
   validateDescription,
+  validateNote,
   validateCategory,
 } = require("../utils/expenseValidation");
 
@@ -145,8 +147,22 @@ function toPublicExpense(expense) {
     amount: Number(expense.amount),
     description: expense.description,
     category: expense.category,
+    // The note is optional, so it is either a trimmed string or null.
+    note: expense.note === null || expense.note === undefined ? null : expense.note,
     date: expense.createdAt,
   };
+}
+
+/**
+ * Normalizes the optional note for storage.
+ *
+ * A missing or empty note becomes NULL, so "no note" and "an empty note" are
+ * stored the same way and the column can be cleared by sending an empty value.
+ */
+function normalizeNote(note) {
+  if (note === undefined || note === null) return null;
+  const trimmed = String(note).trim();
+  return trimmed ? trimmed : null;
 }
 
 /**
@@ -289,7 +305,7 @@ async function getExpenseSummary(userId, storedTotal, expenseCount) {
 
 async function addExpense(request, response) {
   // Explicit allowlist. request.body is never spread into Sequelize.
-  const { amount, description, category } = request.body || {};
+  const { amount, description, category, note } = request.body || {};
 
   // Ownership comes only from the verified JWT, never from the request body.
   const userId = request.user.id;
@@ -309,6 +325,11 @@ async function addExpense(request, response) {
     return response.status(400).json({ message: categoryError });
   }
 
+  const noteError = validateNote(note);
+  if (noteError) {
+    return response.status(400).json({ message: noteError });
+  }
+
   try {
     const normalizedAmount = String(amount).trim();
 
@@ -321,6 +342,7 @@ async function addExpense(request, response) {
           amount: normalizedAmount,
           description: description.trim(),
           category,
+          note: normalizeNote(note),
           userId,
         },
         { transaction }
@@ -362,7 +384,7 @@ async function getExpenses(request, response) {
     const { count, rows } = await Expense.findAndCountAll({
       where: { userId },
       order: [["createdAt", "DESC"], ["id", "DESC"]],
-      attributes: ["id", "amount", "description", "category", "createdAt"],
+      attributes: ["id", "amount", "description", "category", "note", "createdAt"],
       limit: pageSize,
       offset,
     });
@@ -380,7 +402,7 @@ async function getExpenses(request, response) {
       pageRows = await Expense.findAll({
         where: { userId },
         order: [["createdAt", "DESC"], ["id", "DESC"]],
-        attributes: ["id", "amount", "description", "category", "createdAt"],
+        attributes: ["id", "amount", "description", "category", "note", "createdAt"],
         limit: pageSize,
         offset: (currentPage - 1) * pageSize,
       });
@@ -425,7 +447,7 @@ async function getReportExpenses(request, response) {
     const expenses = await Expense.findAll({
       where: { userId },
       order: [["createdAt", "DESC"], ["id", "DESC"]],
-      attributes: ["id", "amount", "description", "category", "createdAt"],
+      attributes: ["id", "amount", "description", "category", "note", "createdAt"],
     });
 
     return response.status(200).json({
@@ -508,7 +530,8 @@ async function updateExpense(request, response) {
   }
 
   // For PUT: require all three fields (amount, description, category).
-  const { amount, description, category } = request.body || {};
+  // The note is optional, so an omitted note clears the stored note.
+  const { amount, description, category, note } = request.body || {};
 
   const amountError = validateAmount(amount);
   if (amountError) {
@@ -523,6 +546,11 @@ async function updateExpense(request, response) {
   const categoryError = validateCategory(category);
   if (categoryError) {
     return response.status(400).json({ message: categoryError });
+  }
+
+  const noteError = validateNote(note);
+  if (noteError) {
+    return response.status(400).json({ message: noteError });
   }
 
   try {
@@ -552,6 +580,7 @@ async function updateExpense(request, response) {
           amount: normalizedAmount,
           description: description.trim(),
           category,
+          note: normalizeNote(note),
         },
         { transaction }
       );
@@ -597,7 +626,7 @@ async function patchExpense(request, response) {
 
   // For PATCH: only validate and update fields that are supplied.
   // Reject empty update requests where no fields are provided.
-  const { amount, description, category } = request.body || {};
+  const { amount, description, category, note } = request.body || {};
 
   // Track which fields are provided and whether any validation errors exist.
   const providedFields = {};
@@ -610,10 +639,15 @@ async function patchExpense(request, response) {
   if (category !== undefined && category !== null && category !== "") {
     providedFields.category = category;
   }
+  // The note is different from the other fields: an omitted note keeps the
+  // stored note, while an explicitly empty note clears it.
+  if (note !== undefined) {
+    providedFields.note = normalizeNote(note);
+  }
 
   // Reject if no fields were supplied.
   if (Object.keys(providedFields).length === 0) {
-    return response.status(400).json({ message: "At least one field (amount, description, category) must be provided for partial update." });
+    return response.status(400).json({ message: "At least one field (amount, description, category, note) must be provided for partial update." });
   }
 
   // Validate only the supplied fields.
@@ -635,6 +669,13 @@ async function patchExpense(request, response) {
     const categoryError = validateCategory(providedFields.category);
     if (categoryError) {
       return response.status(400).json({ message: categoryError });
+    }
+  }
+
+  if (note !== undefined) {
+    const noteError = validateNote(note);
+    if (noteError) {
+      return response.status(400).json({ message: noteError });
     }
   }
 
@@ -698,9 +739,11 @@ module.exports = {
   patchExpense,
   ALLOWED_CATEGORIES: [...ALLOWED_CATEGORIES],
   MAX_DESCRIPTION_LENGTH,
+  MAX_NOTE_LENGTH,
   MAX_AMOUNT,
   validateAmount,
   validateDescription,
+  validateNote,
   validateCategory,
   parsePaginationQuery,
   DEFAULT_PAGE_SIZE,

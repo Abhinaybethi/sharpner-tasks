@@ -1042,6 +1042,13 @@ td.category-cell {
   white-space: nowrap;
 }
 
+/* The optional note is free text, so it wraps instead of widening the table. */
+td.note-cell {
+  max-width: 16rem;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
 .actions-cell {
   width: 1%;
 }

@@ -271,6 +271,27 @@
               </div>
 
               <div class="field">
+                <label for="expense-note">
+                  Note
+                  <span class="field-hint">Optional</span>
+                </label>
+                <input
+                  type="text"
+                  id="expense-note"
+                  name="note"
+                  maxlength="255"
+                  placeholder="e.g. Paid by Abhinay"
+                  aria-describedby="note-error"
+                  aria-invalid="false"
+                />
+                <p
+                  class="field-error"
+                  id="note-error"
+                  aria-live="polite"
+                ></p>
+              </div>
+
+              <div class="field">
                 <label for="expense-category">
                   Category
                   <span class="ai-suggested-badge" id="ai-suggested-badge" hidden>AI Suggested</span>
@@ -349,6 +370,7 @@
                   <tr>
                     <th>Amount</th>
                     <th>Description</th>
+                    <th>Note</th>
                     <th>Category</th>
                     <th>Date</th>
                     <th>Actions</th>
