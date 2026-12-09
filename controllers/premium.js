@@ -284,6 +284,14 @@ async function createPremiumOrder(request, response) {
           },
         });
       } catch (error) {
+        console.error("[Cashfree] Order creation failed", {
+          name: error.name,
+          code: error.code,
+          status: error.response?.status || error.statusCode,
+          providerCode: error.response?.data?.code,
+          providerType: error.response?.data?.type
+        });
+
         const failedOrder = await failPremiumOrder(
           prepared.order.id,
           "Cashfree order creation failed."

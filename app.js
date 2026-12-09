@@ -30,6 +30,7 @@ const {
 const { validateRuntimeConfig } = require("./config/env");
 
 const app = express();
+app.set("trust proxy", "loopback");
 const publicDirectory = path.join(__dirname, "public");
 const viewsDirectory = path.join(__dirname, "views");
 

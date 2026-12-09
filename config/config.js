@@ -17,6 +17,13 @@ const base = {
   password: process.env.DB_PASSWORD || "",
   logging: false,
   dialectOptions: {
+      ...(process.env.DB_SSL_CA ? {
+        ssl: {
+          ca: require("fs").readFileSync(process.env.DB_SSL_CA),
+          rejectUnauthorized: true,
+          verifyIdentity: true,
+        },
+      } : {}),
     authPlugins: "caching_sha2_password",
     allowPublicKeyRetrieval: true,
   },
