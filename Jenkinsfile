@@ -104,13 +104,13 @@ pipeline {
             bat '''
               @echo off
               setlocal
-              if not exist scripts\deploy\remote-deploy.sh (
-                echo Missing scripts\deploy\remote-deploy.sh
+              if not exist scripts\\deploy\\remote-deploy.sh (
+                echo Missing scripts\\deploy\\remote-deploy.sh
                 exit /b 1
               )
               for /f "delims=" %%u in ('whoami') do icacls "%SSH_KEY_FILE%" /inheritance:r /grant:r "%%u:R" >NUL
               ssh-keygen -y -P "" -f "%SSH_KEY_FILE%" >NUL
-              type scripts\deploy\remote-deploy.sh | ssh -i "%SSH_KEY_FILE%" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="%KNOWN_HOSTS_FILE%" %EC2_USER%@%EC2_HOST% "bash -s -- %TESTED_COMMIT% %EC2_APP_DIR% %PM2_APP_NAME% %HEALTH_URL%"
+              type scripts\\deploy\\remote-deploy.sh | ssh -i "%SSH_KEY_FILE%" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="%KNOWN_HOSTS_FILE%" %EC2_USER%@%EC2_HOST% "bash -s -- %TESTED_COMMIT% %EC2_APP_DIR% %PM2_APP_NAME% %HEALTH_URL%"
             '''
           }
         }
