@@ -1673,6 +1673,13 @@ is made that the videos were watched.
 - Repository: <https://github.com/Abhinaybethi/sharpner-tasks.git>
 - Branch: `master`
 
+## CI/CD
+
+The Jenkins pipeline, credentials, Node.js 22 setup, local test database, and
+deployment/rollback behaviour are documented in
+[docs/JENKINS_CI_CD.md](docs/JENKINS_CI_CD.md). Deployments are opt-in through
+the `DEPLOY` parameter and default to a CI-only build.
+
 ## License
 
 UNLICENSED — created for the Sharpener assignment.
