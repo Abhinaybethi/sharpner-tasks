@@ -48,9 +48,13 @@ pipeline {
         checkout scm
         script {
           env.TESTED_COMMIT = bat(
-            script: 'git rev-parse HEAD',
+            script: '@git rev-parse HEAD',
             returnStdout: true
           ).trim()
+
+          if (!(env.TESTED_COMMIT ==~ /^[0-9a-f]{40}$/)) {
+            error "Checked-out commit '${env.TESTED_COMMIT}' is not a valid 40-character lowercase SHA."
+          }
 
           if (env.GIT_COMMIT && env.TESTED_COMMIT != env.GIT_COMMIT) {
             error "Checked-out commit ${env.TESTED_COMMIT} does not match build commit ${env.GIT_COMMIT}."
