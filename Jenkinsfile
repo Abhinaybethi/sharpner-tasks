@@ -13,11 +13,16 @@ pipeline {
     skipDefaultCheckout()
   }
 
+  triggers {
+    // Poll master periodically; deployments still wait for all tests to pass.
+    pollSCM('H/5 * * * *')
+  }
+
   parameters {
     booleanParam(
       name: 'DEPLOY',
-      defaultValue: false,
-      description: 'Deploy the tested commit to EC2 after all CI stages pass. Leave false for a CI-only build.'
+      defaultValue: true,
+      description: 'Deploy the tested commit to EC2 after all CI stages pass. Set false for a CI-only build.'
     )
   }
 
