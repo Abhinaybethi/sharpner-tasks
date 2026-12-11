@@ -40,7 +40,7 @@ pipeline {
     EC2_USER = 'ubuntu'
     EC2_APP_DIR = '/home/ubuntu/sharpner-tasks'
     PM2_APP_NAME = 'expense-tracker'
-    HEALTH_URL = 'https://32.237.82.134/login'
+    HEALTH_URL = 'https://expense-tracker-ab2026.duckdns.org/login'
 
     // Pre-provisioned with ssh-keyscan and verified against the AWS console.
     // StrictHostKeyChecking must stay "yes"; never disable it.

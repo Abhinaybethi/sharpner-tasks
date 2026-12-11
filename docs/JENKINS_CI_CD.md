@@ -15,7 +15,7 @@ the exact commit without touching EC2.
 | Deploy to EC2 | Runs only when the `DEPLOY` parameter is `true`. Serialised with a Jenkins lock. Streams `scripts/deploy/remote-deploy.sh` over SSH to deploy the tested SHA. |
 
 The deploy stage restarts the existing PM2 process `expense-tracker`, checks
-`https://32.237.82.134/login` with bounded retries, and rolls back to the
+`https://expense-tracker-ab2026.duckdns.org/login` with bounded retries, and rolls back to the
 previous revision if any deploy step fails.
 
 The `DEPLOY` boolean defaults to `false`. The first build is therefore CI-only.

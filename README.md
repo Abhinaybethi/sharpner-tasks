@@ -1,5 +1,7 @@
 # Expense Tracker — Authenticated Daily Expenses
 
+**Live application:** https://expense-tracker-ab2026.duckdns.org
+
 A beginner-friendly Expense Tracker built with Node.js, Express, MySQL,
 Sequelize, vanilla JavaScript, HTML5, and CSS3. Users can sign up, log in, add
 daily expenses, view only their own expenses, edit their own records, delete
