@@ -207,20 +207,43 @@ deployments cannot overlap even if another job uses the same resource.
    the PM2 process does not exist, or a required command is unavailable.
 2. Records the previous revision.
 3. Fetches `origin/master` and verifies the tested SHA is reachable from it.
-4. Checks out the exact tested SHA in detached-HEAD mode.
-5. Runs `npm ci --omit=dev --no-audit --no-fund`.
-6. Restarts the existing PM2 process `expense-tracker` without recreating it.
-7. Checks HTTPS readiness with 12 attempts, 5 seconds apart, and a 10-second
-   request timeout. The probe verifies the TLS certificate and requires an
-   exact HTTP 200 response.
-8. On failure, checks out the previous revision, reinstalls production
-   dependencies, restarts PM2, and re-checks HTTPS. A rollback is reported as
-   verified only when all three steps succeed; otherwise the log states that
-   manual attention is required.
+4. Compares `package.json` and `package-lock.json` between the previous and
+   target revisions.
+5. Reuses `node_modules` and skips `npm ci` when both manifests are unchanged
+   and `npm ls --omit=dev --depth=0` confirms the installed production
+   dependencies are valid.
+6. Otherwise, checks available memory (RAM plus swap) and free disk before
+   modifying the live release. Defaults are 512 MiB available memory and at
+   least 1 GiB free disk, with additional headroom when the existing
+   `node_modules` must be preserved.
+7. Installs changed dependencies in `.deploy-tmp/node_modules.staging` with
+   CPU-only, bounded settings:
+   `ONNXRUNTIME_NODE_INSTALL=skip NODE_OPTIONS="--max-old-space-size=384" npm ci --omit=dev --no-audit --no-fund --maxsockets=2`.
+   If the install cannot safely fit, the deployment aborts before the working
+   application is modified.
+8. Checks out the exact tested SHA in detached-HEAD mode.
+9. Preserves the previous `node_modules` in `.deploy-tmp/node_modules.previous`
+   until the new release passes its HTTPS check, then removes the preserved
+   directory.
+10. Restarts the existing PM2 process `expense-tracker` without recreating it.
+11. Checks HTTPS readiness with 12 attempts, 5 seconds apart, and a 10-second
+    request timeout. The probe verifies the TLS certificate and requires an
+    exact HTTP 200 response.
+12. On failure, restores the previous revision and its preserved dependencies
+    without running `npm ci` again, restarts PM2, and re-checks HTTPS. A
+    rollback is reported as verified only when all steps succeed; otherwise the
+    log states that manual attention is required.
 
-The script does not overwrite `.env`, TLS certificates, the database, PM2
+The limits can be tuned with `DEPLOY_MIN_FREE_DISK_KB`,
+`DEPLOY_MIN_AVAILABLE_MEM_KB`, `DEPLOY_NPM_MAX_OLD_SPACE_MB`, and
+`DEPLOY_NPM_MAX_SOCKETS`. The defaults target the t3.micro host.
+
+The script only creates and removes the deployment-owned `.deploy-tmp`
+directory. It does not overwrite `.env`, TLS certificates, the database, PM2
 configuration, or integrations. It does not run `npm run ai:setup` and does not
-change `AI_ENABLED`, so AI is not enabled automatically on EC2.
+change `AI_ENABLED`, so AI is not enabled automatically on EC2. Staged installs
+set `ONNXRUNTIME_NODE_INSTALL=skip`, so ONNX Runtime does not download GPU
+libraries.
 
 The HTTPS liveness probe keeps curl's default certificate verification: the
 endpoint must present a valid certificate for the host in `HEALTH_URL`, and only
@@ -255,6 +278,10 @@ real credential or path that is specific to this deployment.
 | `ER_ACCESS_DENIED_ERROR` | Recreate/regrant the local `expense_test` user. |
 | `Focused test safety check failed` | Fix `TEST_DB_*`; the test database must be local, end in `_test`, and differ from `DB_NAME`. |
 | `PM2 process 'expense-tracker' does not exist` | The deploy script only restarts an existing process. Restore the process manually before deploying. |
+| `insufficient available memory for a safe dependency install` | Add or verify swap, free memory, or deliberately lower `DEPLOY_MIN_AVAILABLE_MEM_KB`. The live release is not modified. |
+| `insufficient free disk for a safe staged dependency install` | Free disk space or grow the volume. Staging keeps the old and new `node_modules` until the HTTPS check passes. |
+| `Staged dependency installation failed` | Inspect the npm failure and memory/disk. The live release and its `node_modules` were not modified. |
+| `stale deployment workspace ... exists` | Inspect `.deploy-tmp`. Remove it manually only when no deployment is running and any preserved dependencies are no longer needed. |
 | `HTTPS readiness check failed after bounded retries` | Inspect PM2 and the reverse proxy on EC2. The script will attempt to roll back. |
 
 ## Local validation without changing the Jenkins host
