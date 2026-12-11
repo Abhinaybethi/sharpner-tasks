@@ -211,16 +211,21 @@ deployments cannot overlap even if another job uses the same resource.
 5. Runs `npm ci --omit=dev --no-audit --no-fund`.
 6. Restarts the existing PM2 process `expense-tracker` without recreating it.
 7. Checks HTTPS readiness with 12 attempts, 5 seconds apart, and a 10-second
-   request timeout.
+   request timeout. The probe verifies the TLS certificate and requires an
+   exact HTTP 200 response.
 8. On failure, checks out the previous revision, reinstalls production
-   dependencies, restarts PM2, and re-checks HTTPS.
+   dependencies, restarts PM2, and re-checks HTTPS. A rollback is reported as
+   verified only when all three steps succeed; otherwise the log states that
+   manual attention is required.
 
 The script does not overwrite `.env`, TLS certificates, the database, PM2
 configuration, or integrations. It does not run `npm run ai:setup` and does not
 change `AI_ENABLED`, so AI is not enabled automatically on EC2.
 
-The HTTPS liveness probe uses `curl -k` because the live endpoint is IP-based.
-This affects only the readiness probe; SSH host-key verification remains strict.
+The HTTPS liveness probe keeps curl's default certificate verification: the
+endpoint must present a valid certificate for the host in `HEALTH_URL`, and only
+an exact HTTP 200 is accepted. SSH host-key verification remains strict and is
+configured independently.
 
 ## `DB_SSL_CA` for EC2/RDS
 
