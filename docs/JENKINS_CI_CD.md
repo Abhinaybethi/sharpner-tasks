@@ -1,8 +1,10 @@
 # Jenkins CI/CD setup
 
 This repository uses a lightweight Jenkins pipeline for the Expense Tracker.
-CI runs on the Jenkins host, and deployment is opt-in. A normal build validates
-the exact commit without touching EC2.
+CI runs on the Jenkins host. Master is polled every few minutes; a detected
+commit runs the full pipeline, and when all stages pass the tested commit is
+deployed automatically because `DEPLOY` defaults to `true`. Set `DEPLOY=false`
+for a CI-only build.
 
 ## Pipeline stages
 
@@ -12,13 +14,15 @@ the exact commit without touching EC2.
 | Validate Node.js 22 | Runs `node --version` and `scripts/ci/validate-node-version.js`. The build fails unless the major version is 22. |
 | Install dependencies | Runs `npm ci --no-audit --no-fund` from `package-lock.json`. |
 | Focused tests | Runs exactly five scenarios through `scripts/ci/run-focused-tests.js` against a local test database. |
-| Deploy to EC2 | Runs only when the `DEPLOY` parameter is `true`. Serialised with a Jenkins lock. Streams `scripts/deploy/remote-deploy.sh` over SSH to deploy the tested SHA. |
+| Deploy to EC2 | Runs when the `DEPLOY` parameter is `true` (the default) and all prior stages, including the five focused tests, have passed. Serialised with a Jenkins lock. Streams `scripts/deploy/remote-deploy.sh` over SSH to deploy the tested SHA. |
 
 The deploy stage restarts the existing PM2 process `expense-tracker`, checks
 `https://expense-tracker-ab2026.duckdns.org/login` with bounded retries, and rolls back to the
 previous revision if any deploy step fails.
 
-The `DEPLOY` boolean defaults to `false`. The first build is therefore CI-only.
+The `DEPLOY` boolean defaults to `true`, so automatic and manually started
+builds deploy only after every CI stage passes. Start a build with
+`DEPLOY=false` for a CI-only run.
 
 ## Prerequisites on the Jenkins host
 
@@ -189,11 +193,9 @@ production database or real S3 credentials.
    - Repository URL: `https://github.com/Abhinaybethi/sharpner-tasks.git`
    - Branch Specifier: `*/master`
    - Script Path: `Jenkinsfile`
-3. Save.
-4. Run **Build with Parameters** with `DEPLOY=false` first. This is a CI-only
-   build and must not modify EC2.
-5. Check that all CI stages pass and that the log shows the intended commit.
-6. Run again with `DEPLOY=true` only when you intend to deploy.
+3. Save. The job polls `*/master` with `pollSCM('H/5 * * * *')`; a new commit
+   starts a build automatically and deploys only after all CI stages pass.
+4. For a CI-only build, use **Build with Parameters** and set `DEPLOY=false`.
 
 `disableConcurrentBuilds()` prevents two builds of this job from overlapping.
 The deploy stage additionally takes the `expense-tracker-ec2-deploy` lock so
